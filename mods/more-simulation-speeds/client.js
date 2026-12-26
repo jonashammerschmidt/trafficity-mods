@@ -25,26 +25,26 @@ if (keybindsModEnabled) {
   };
 
   register({
-    id: "sim-speed:speed4x",
-    modId: "sim-speed",
+    id: "more-simulation-speeds:speed4x",
+    modId: "more-simulation-speeds",
     category: "simulation",
-    label: "Speed 4x (Sim Speed Mod)",
+    label: "Speed 4x (More Simulation Speeds)",
     presets: { trafficityPlus: "3", reimagined: "" },
     run: (_gs, modApi) => modApi.setSimSpeed(4, { unpause: true }),
   });
   register({
-    id: "sim-speed:speed8x",
-    modId: "sim-speed",
+    id: "more-simulation-speeds:speed8x",
+    modId: "more-simulation-speeds",
     category: "simulation",
-    label: "Speed 8x (Sim Speed Mod)",
+    label: "Speed 8x (More Simulation Speeds)",
     presets: { trafficityPlus: "4", reimagined: "" },
     run: (_gs, modApi) => modApi.setSimSpeed(8, { unpause: true }),
   });
   register({
-    id: "sim-speed:speed16x",
-    modId: "sim-speed",
+    id: "more-simulation-speeds:speed16x",
+    modId: "more-simulation-speeds",
     category: "simulation",
-    label: "Speed 16x (Sim Speed Mod)",
+    label: "Speed 16x (More Simulation Speeds)",
     presets: { trafficityPlus: "5", reimagined: "" },
     run: (_gs, modApi) => modApi.setSimSpeed(16, { unpause: true }),
   });
@@ -120,4 +120,4 @@ if (window.__trafficityModAPI) {
   };
 }
 
-console.info("[mod:sim-speed] Loaded (speeds: 1x/2x/4x/8x/16x, hotkeys: 3=4x, 4=8x, 5=16x)");
+console.info("[mod:more-simulation-speeds] Loaded (speeds: 1x/2x/4x/8x/16x, hotkeys: 3=4x, 4=8x, 5=16x)");

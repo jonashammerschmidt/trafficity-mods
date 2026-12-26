@@ -5,7 +5,7 @@ This document explains the architecture, strict rules, and workflows for develop
 Before making changes, read:
 - [docs/architecture.md](docs/architecture.md) — Electron fuses, startup flow, bundles, workers, and hooks.
 - [docs/game-mechanics.md](docs/game-mechanics.md) — Verified simulation internals (satisfaction, destination selection, traffic, resource chains, save format).
-- [docs/mod-ideas.md](docs/mod-ideas.md) — Specs for planned mods (Faster Simulation Speed, Intersection Blueprints).
+- [docs/mod-ideas.md](docs/mod-ideas.md) — Specs for planned mods (More Simulation Speeds, Intersection Blueprints).
 
 ---
 

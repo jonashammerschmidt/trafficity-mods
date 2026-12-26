@@ -1,6 +1,6 @@
 # Planned Mods
 
-## 1. Faster Simulation Speed (`mods/sim-speed`)
+## 1. More Simulation Speeds (`mods/more-simulation-speeds`)
 **Goal:** Allow running the simulation significantly faster than vanilla's `2×` cap (e.g. `4×`, `8×`, `16×`, or configurable).
 
 **Technical Approach:**

@@ -31,7 +31,7 @@ trafficity-mods/
 ├── README.md               # This file
 ├── package.json            # Scripts & project metadata
 ├── loader/                 # Non-invasive mod loader & patch pipeline (to be implemented)
-├── mods/                   # Self-contained mods (e.g. sim-speed, blueprints)
+├── mods/                   # Self-contained mods (e.g. more-simulation-speeds, blueprints)
 └── docs/
     ├── architecture.md     # Electron startup, fuses, bundles, workers & modding hooks
     ├── game-mechanics.md   # Reverse-engineered simulation formulas & rules
