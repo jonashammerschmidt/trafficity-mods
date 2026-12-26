@@ -1,43 +1,90 @@
 # trafficity-mods
 
-A **non-invasive mod loader & mod collection** for **Trafficity** (Steam App-ID `5185750`).
+A non-invasive, zero-dependency mod loader and mod collection for **Trafficity** (Steam App ID `5185750`).
 
-> **Zero base-game files are included or modified.**
-> This repository contains only original loader/mod code and documentation. Your Steam installation (`resources/app.asar`) remains completely untouched.
+![Node.js >= 18](https://img.shields.io/badge/node-%3E%3D18-brightgreen)
+![License: MIT](https://img.shields.io/badge/license-MIT-blue)
+![Platform: Windows](https://img.shields.io/badge/platform-Windows-lightgrey)
 
-## Why Trafficity Is Cleanly Moddable
+> **Safe by design:** Zero base-game files are included or modified. Your Steam installation (`resources/app.asar`) stays untouched, and Sentry crash reporting is automatically disabled while modded.
 
-Trafficity is an Electron + React + PixiJS desktop app whose Electron binary (`Trafficity.exe`) ships with:
+---
 
-- `EnableEmbeddedAsarIntegrityValidation = 0` (off)
-- `OnlyLoadAppFromAsar = 0` (off)
-- Native `--url=<http-url>` / `ELECTRON_START_URL` support in `electron/main.js`
-- Built-in Chromium DevTools toggle (`Ctrl+Shift+J` pressed 5 times within 1.5 s per press)
+## Included Mods
 
-This allows two completely non-destructive ways to load mods without ever modifying `resources/app.asar`:
+| Mod | Description |
+| :--- | :--- |
+| **More Simulation Speeds** (`more-simulation-speeds`) | Adds 4x, 8x, and 16x simulation speeds with physics-safe sub-stepping, a frame-budget guard, UI buttons, and hotkeys (`3`/`4`/`5`). |
+| **Extended Keybinds & Presets** (`keybinds`) | Adds shortcuts for all roads, tools, and options with *Trafficity+*, *Reimagined*, and *Custom* presets. |
 
-1. **Local Mod Proxy (`--url` mode, recommended for development & zero Steam-folder changes):**
-   A lightweight local Node.js HTTP server reads original assets **read-only** from your installed `resources/app.asar`, applies enabled mod patches/injections on the fly in memory, and launches `Trafficity.exe --url=http://127.0.0.1:<port>`.
-   - Automatically disables Sentry crash reporting (`isDev: true`), so modded sessions never send error reports to the game's developer.
-   - Instant iteration: edit a mod file and reload.
-2. **Optional `resources/app/` Shim (for normal Steam "Play" launches):**
-   Because `OnlyLoadAppFromAsar` is `0`, Electron checks `resources/app/` before `resources/app.asar`. A tiny bootstrapper in `resources/app/` can wrap `app.asar`'s `static-server.js` with the exact same mod middleware — while leaving `app.asar` 100% untouched. Uninstalling is simply deleting `resources/app/`.
+---
 
-## Repository Structure
+## Quick Start
 
-```text
-trafficity-mods/
-├── AGENTS.md               # Guide & rules for AI coding agents working in this repo
-├── README.md               # This file
-├── package.json            # Scripts & project metadata
-├── loader/                 # Non-invasive mod loader & patch pipeline (to be implemented)
-├── mods/                   # Self-contained mods (e.g. more-simulation-speeds, blueprints)
-└── docs/
-    ├── architecture.md     # Electron startup, fuses, bundles, workers & modding hooks
-    ├── game-mechanics.md   # Reverse-engineered simulation formulas & rules
-    └── mod-ideas.md        # Planned features (faster simulation, intersection blueprints)
+### Prerequisites
+
+- **Trafficity** installed via Steam
+- **Node.js 18+** (no `npm install` needed — zero external dependencies)
+
+### Run Modded (Recommended)
+
+```bash
+git clone https://github.com/jonashammerschmidt/trafficity-mods.git
+cd trafficity-mods
+npm run launch
 ```
+
+This starts a local mod proxy that reads `resources/app.asar` read-only, applies enabled mods in memory, and launches `Trafficity.exe`.
+
+### Steam "Play" Button Integration (Optional)
+
+If you want to launch modded directly through Steam:
+
+```bash
+npm run install-shim
+```
+
+To revert back to vanilla at any time:
+
+```bash
+npm run uninstall-shim
+```
+
+---
+
+## Commands
+
+| Command | Description |
+| :--- | :--- |
+| `npm run launch` | Start the local mod proxy and launch Trafficity |
+| `npm run serve` | Start only the mod proxy (useful for development) |
+| `npm run status` | Dry-run all mod patches against your installed `app.asar` |
+| `npm run install-shim` | Install the non-invasive `resources/app/` Steam shim |
+| `npm run uninstall-shim` | Remove the Steam shim |
+
+---
+
+## How It Works
+
+Instead of patching `resources/app.asar`, the loader intercepts game assets on the fly at runtime via either:
+
+1. **Local Mod Proxy (`--url` mode):** Serves original assets read-only from `app.asar` over `127.0.0.1` and applies mod patches in memory.
+2. **Optional `resources/app/` Shim:** Wraps the game's built-in static server without touching `app.asar`.
+
+For technical details on Electron fuses, bundles, workers, and hooks, see [docs/architecture.md](docs/architecture.md) and [docs/game-mechanics.md](docs/game-mechanics.md).
+
+---
+
+## Creating a Mod
+
+Mods live in `mods/<mod-id>/` and consist of a `mod.json` manifest plus optional `patches.mjs`, `client.js`, and `api.mjs` files. See [AGENTS.md](AGENTS.md) and [docs/architecture.md](docs/architecture.md) for the modding guidelines and patch conventions.
+
+---
+
+## License
+
+Distributed under the [MIT License](LICENSE).
 
 ## Disclaimer
 
-This is an unofficial fan/modding project not affiliated with Onramp Games. No copyrighted game assets or binaries are redistributed in this repository.
+This is an unofficial community project and is not affiliated with Onramp Games. No copyrighted game assets or binaries are redistributed in this repository.
