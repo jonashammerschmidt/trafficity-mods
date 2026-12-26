@@ -122,3 +122,60 @@ test("road-blueprints geometry captures, groups, rotates, and builds chunked con
   const chunk = buildChunkConstructionAction(gs, captured, [1], placed, 500, 500, 0, hooks);
   assert.equal(chunk.action.steps.some((s) => s.type === "create continues link" && s.fromLaneSectionId === 777), true);
 });
+
+test("buildConstructionActionForBlueprint strips dangling draft junction refs if junction rebuild fails", () => {
+  const blueprint = {
+    laneSections: [
+      {
+        points: [
+          [0, 0, 0, 0, 0],
+          [50, 0, 0, 0, 0],
+        ],
+        continuesFrom: null,
+        continuesTo: null,
+        junctionIdsOnLeft: [0],
+        junctionIdsOnRight: [1],
+        junctionIdxAtStart: 0,
+        junctionIdxAtEnd: 1,
+      },
+    ],
+    junctions: [
+      {
+        direction: "left",
+        isKeepClear: false,
+        leftTargetLanePoint: { laneSectionIdx: 0, pointIndex: 0 },
+        rightTargetLanePoint: { laneSectionIdx: 0, pointIndex: 1 },
+        laneEnds: [{ laneSectionIdx: 0, pointIndex: 0 }],
+      },
+      {
+        direction: "right",
+        isKeepClear: false,
+        leftTargetLanePoint: { laneSectionIdx: 0, pointIndex: 0 },
+        rightTargetLanePoint: { laneSectionIdx: 0, pointIndex: 1 },
+        laneEnds: [{ laneSectionIdx: 0, pointIndex: 1 }],
+      },
+    ],
+  };
+
+  let calls = 0;
+  const hooks = {
+    getLanePoints: () => ({ fromArray: (arr) => arr }),
+    computeJunctionPathSet: () => {
+      calls++;
+      if (calls === 1) throw new Error("bad junction");
+      return { crossablePathSet: {}, lockCount: 1 };
+    },
+  };
+
+  const gs = { saveState: { drivingSide: "right" } };
+  const action = buildConstructionActionForBlueprint(gs, blueprint, 0, 0, 0, hooks);
+  const laneStep = action.steps.find((s) => s.type === "create lane section");
+  const juncSteps = action.steps.filter((s) => s.type === "create junction");
+
+  assert.equal(juncSteps.length, 1);
+  assert.equal(juncSteps[0].junction.id, -2);
+  assert.deepEqual(laneStep.laneSection.junctionIdsOnLeft, []);
+  assert.deepEqual(laneStep.laneSection.junctionIdsOnRight, [-2]);
+  assert.equal(laneStep.laneSection.junctionIdAtStart, undefined);
+  assert.equal(laneStep.laneSection.junctionIdAtEnd, -2);
+});

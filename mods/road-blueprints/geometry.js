@@ -340,10 +340,12 @@ export function buildConstructionActionForBlueprint(
   }
 
   const junctions = Array.isArray(blueprint.junctions) ? blueprint.junctions : [];
+  const createdDraftJunctionIds = new Set();
   for (let j = 0; j < junctions.length; j++) {
     const srcJ = junctions[j];
+    const draftJuncId = toDraftId(j);
     const baseJunction = {
-      id: toDraftId(j),
+      id: draftJuncId,
       direction: srcJ.direction,
       isKeepClear: Boolean(srcJ.isKeepClear),
       leftTargetLanePoint: {
@@ -366,6 +368,7 @@ export function buildConstructionActionForBlueprint(
         draftLaneMap,
         gs.saveState.drivingSide
       );
+      createdDraftJunctionIds.add(draftJuncId);
       steps.push({
         type: "create junction",
         junction: {
@@ -376,6 +379,28 @@ export function buildConstructionActionForBlueprint(
       });
     } catch (err) {
       console.warn("[road-blueprints] Skipping internal junction rebuild:", err);
+    }
+  }
+
+  // Ensure no lane section references a skipped draft junction ID (remap would throw).
+  if (createdDraftJunctionIds.size < junctions.length) {
+    for (const ls of Object.values(draftLaneMap)) {
+      if (ls.junctionIdsOnLeft.length > 0) {
+        ls.junctionIdsOnLeft = ls.junctionIdsOnLeft.filter((id) =>
+          createdDraftJunctionIds.has(id)
+        );
+      }
+      if (ls.junctionIdsOnRight.length > 0) {
+        ls.junctionIdsOnRight = ls.junctionIdsOnRight.filter((id) =>
+          createdDraftJunctionIds.has(id)
+        );
+      }
+      if (ls.junctionIdAtStart !== undefined && !createdDraftJunctionIds.has(ls.junctionIdAtStart)) {
+        ls.junctionIdAtStart = undefined;
+      }
+      if (ls.junctionIdAtEnd !== undefined && !createdDraftJunctionIds.has(ls.junctionIdAtEnd)) {
+        ls.junctionIdAtEnd = undefined;
+      }
     }
   }
 

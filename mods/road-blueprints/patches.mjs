@@ -10,6 +10,7 @@ const hook = (exportName, hookKey, isClassOrValue = false) =>
 export const patches = [
   hook("LanePoints", "getLanePoints", true),
   hook("confirmDraftConstruction", "confirmDraftConstruction"),
+  hook("runRecordedPlayerAction", "runRecordedPlayerAction"),
   hook("evaluateDraftRoadPlacement", "evaluateDraftRoadPlacement"),
   hook("getConstructionActionCost", "getConstructionActionCost"),
   hook("createGraphicsFromConstructionAction", "createGraphicsFromConstructionAction"),

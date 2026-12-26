@@ -1,10 +1,8 @@
 import {
   DEG_TO_RAD,
-  buildChunkConstructionAction as buildChunkAction,
   buildConstructionActionForBlueprint as buildFullAction,
   captureBlueprintFromLaneSections,
   findLaneSectionsInWorldRect,
-  groupBlueprintIntoGluedSegments,
   normalizeDeg,
 } from "./geometry.js";
 
@@ -43,10 +41,6 @@ import {
     evalTimerId: 0,
     lastEvalTime: 0,
     lastEvaluation: null,
-    placingBusy: false,
-    buildRunToken: 0,
-    buildRafId: 0,
-    buildProgress: null, // { done, total, name }
 
     // Right-click drag vs click detection
     rightDownPos: null,
@@ -207,27 +201,6 @@ import {
     return buildFullAction(gs, blueprint, centerX, centerY, rotationDeg, getHooks());
   }
 
-  function buildChunkConstructionAction(
-    gs,
-    blueprint,
-    segmentIndicesList,
-    placedLaneIdByIdx,
-    centerX,
-    centerY,
-    rotationDeg
-  ) {
-    return buildChunkAction(
-      gs,
-      blueprint,
-      segmentIndicesList,
-      placedLaneIdByIdx,
-      centerX,
-      centerY,
-      rotationDeg,
-      getHooks()
-    );
-  }
-
   // ---------------------------------------------------------------------------
   // Preview & Placement Execution (GPU-transformed PixiJS containers)
   // ---------------------------------------------------------------------------
@@ -330,7 +303,7 @@ import {
   }
 
   function updatePreviewTransformNow(gsOverride = null) {
-    if (state.mode !== "placing" || !state.activeBlueprint || state.placingBusy) return;
+    if (state.mode !== "placing" || !state.activeBlueprint) return;
     const gs = gsOverride || getGameState();
     const hooks = getHooks();
     if (!gs || !gs.saveState || !hooks) return;
@@ -391,12 +364,13 @@ import {
 
   function evaluatePlacementAtCurrentPose(gs, worldX, worldY) {
     state.evalTimerId = 0;
-    if (state.mode !== "placing" || !state.activeBlueprint || state.placingBusy) return null;
+    if (state.mode !== "placing" || !state.activeBlueprint) return null;
     const hooks = getHooks();
     if (!gs || !gs.saveState || !hooks) return null;
 
     state.lastEvalTime = performance.now();
     const rotationDeg = state.rotationDeg;
+    const poseKey = `${Math.round(worldX)}:${Math.round(worldY)}:${rotationDeg}`;
 
     try {
       const action = buildConstructionActionForBlueprint(
@@ -407,7 +381,9 @@ import {
         rotationDeg
       );
       const placement = hooks.evaluateDraftRoadPlacement(gs, action);
-      const cost = state.activeBlueprintCost || hooks.getConstructionActionCost(action, gs.saveState.laneSections);
+      const cost =
+        state.activeBlueprintCost ||
+        hooks.getConstructionActionCost(action, gs.saveState.laneSections);
       const unlimited = hooks.hasUnlimitedMoney(gs.saveState.difficultyMode);
       const canAfford = unlimited || gs.saveState.money >= cost;
       const isBlocked = Boolean(placement && placement.isPlacementBlocked) || !canAfford;
@@ -439,6 +415,12 @@ import {
         worldX,
         worldY,
         rotationDeg,
+        poseKey,
+        saveState: gs.saveState,
+        laneCount: Object.keys(gs.saveState.laneSections || {}).length,
+        buildingCount: Object.keys(gs.saveState.buildings || {}).length,
+        evaluatedAt: performance.now(),
+        action,
         isBlocked,
         blockedReason,
         cost,
@@ -456,6 +438,8 @@ import {
         worldX,
         worldY,
         rotationDeg,
+        poseKey,
+        saveState: gs.saveState,
         isBlocked: true,
         blockedReason: "Preview failed: " + (err && err.message ? err.message : String(err)),
         cost: state.activeBlueprintCost || 0,
@@ -468,133 +452,20 @@ import {
   }
 
   // ---------------------------------------------------------------------------
-  // Progressive Piece-by-Piece Builder (keeps game responsive on large blueprints)
+  // Instant Single-Shot Placement (one atomic confirm + one Ctrl+Z undo entry)
   // ---------------------------------------------------------------------------
-  function cancelActiveProgressiveBuild() {
-    state.buildRunToken++;
-    if (state.buildRafId) {
-      cancelAnimationFrame(state.buildRafId);
-      state.buildRafId = 0;
-    }
-    state.placingBusy = false;
-    state.buildProgress = null;
-  }
-
-  function commitInternalJunctionsAfterChunks(gs, blueprint, placedLaneIdByIdx) {
-    const junctions = Array.isArray(blueprint.junctions) ? blueprint.junctions : [];
-    if (junctions.length === 0) return;
-    const hooks = getHooks();
-    const steps = [];
-    const createdJuncSteps = [];
-
-    for (let j = 0; j < junctions.length; j++) {
-      const srcJ = junctions[j];
-      const leftId = placedLaneIdByIdx.get(srcJ.leftTargetLanePoint.laneSectionIdx);
-      const rightId = placedLaneIdByIdx.get(srcJ.rightTargetLanePoint.laneSectionIdx);
-      if (leftId === undefined || rightId === undefined) continue;
-
-      const laneEnds = [];
-      let allEndsPresent = true;
-      for (const e of srcJ.laneEnds) {
-        const lid = placedLaneIdByIdx.get(e.laneSectionIdx);
-        if (lid === undefined) {
-          allEndsPresent = false;
-          break;
-        }
-        laneEnds.push({ laneSectionId: lid, pointIndex: e.pointIndex });
-      }
-      if (!allEndsPresent) continue;
-
-      const draftJuncId = -(j + 1);
-      const baseJunction = {
-        id: draftJuncId,
-        direction: srcJ.direction,
-        isKeepClear: Boolean(srcJ.isKeepClear),
-        leftTargetLanePoint: { laneSectionId: leftId, pointIndex: srcJ.leftTargetLanePoint.pointIndex },
-        rightTargetLanePoint: { laneSectionId: rightId, pointIndex: srcJ.rightTargetLanePoint.pointIndex },
-        laneEnds,
-      };
-
-      try {
-        const { crossablePathSet, lockCount } = hooks.computeJunctionPathSet(
-          baseJunction,
-          gs.saveState.laneSections,
-          gs.saveState.drivingSide
-        );
-        const step = {
-          type: "create junction",
-          junction: { ...baseJunction, crossablePathSet, lockCount },
-        };
-        steps.push(step);
-        createdJuncSteps.push({ jIdx: j, step });
-      } catch (err) {
-        console.warn("[road-blueprints] Skipping internal junction commit:", err);
-      }
-    }
-
-    if (steps.length === 0) return;
-    hooks.confirmDraftConstruction(gs, { exists: true, steps });
-
-    // Restore laneSection junction back-references for the newly created junctions
-    const placedJuncIdByIdx = new Map();
-    for (const { jIdx, step } of createdJuncSteps) {
-      placedJuncIdByIdx.set(jIdx, step.junction.id);
-    }
-
-    let touched = false;
-    for (let i = 0; i < blueprint.laneSections.length; i++) {
-      const src = blueprint.laneSections[i];
-      const realLaneId = placedLaneIdByIdx.get(i);
-      const ls = realLaneId !== undefined ? gs.saveState.laneSections[realLaneId] : null;
-      if (!ls) continue;
-
-      if (Array.isArray(src.junctionIdsOnLeft) && src.junctionIdsOnLeft.length > 0) {
-        const mapped = src.junctionIdsOnLeft
-          .map((ji) => placedJuncIdByIdx.get(ji))
-          .filter((id) => id !== undefined);
-        if (mapped.length > 0) {
-          ls.junctionIdsOnLeft = Array.from(new Set([...(ls.junctionIdsOnLeft || []), ...mapped]));
-          touched = true;
-        }
-      }
-      if (Array.isArray(src.junctionIdsOnRight) && src.junctionIdsOnRight.length > 0) {
-        const mapped = src.junctionIdsOnRight
-          .map((ji) => placedJuncIdByIdx.get(ji))
-          .filter((id) => id !== undefined);
-        if (mapped.length > 0) {
-          ls.junctionIdsOnRight = Array.from(new Set([...(ls.junctionIdsOnRight || []), ...mapped]));
-          touched = true;
-        }
-      }
-      if (src.junctionIdxAtStart !== null && src.junctionIdxAtStart !== undefined) {
-        const jid = placedJuncIdByIdx.get(src.junctionIdxAtStart);
-        if (jid !== undefined) {
-          ls.junctionIdAtStart = jid;
-          touched = true;
-        }
-      }
-      if (src.junctionIdxAtEnd !== null && src.junctionIdxAtEnd !== undefined) {
-        const jid = placedJuncIdByIdx.get(src.junctionIdxAtEnd);
-        if (jid !== undefined) {
-          ls.junctionIdAtEnd = jid;
-          touched = true;
-        }
-      }
-    }
-
-    if (touched && typeof gs.saveState.batchWorkerWorldSync === "function") {
-      gs.saveState.batchWorkerWorldSync(() => {
-        gs.saveState.updateWorldState(
-          gs.saveState.laneSections,
-          gs.saveState.junctions,
-          gs.saveState.intersections
-        );
-      });
-    }
+  function canReuseLastEvaluation(gs, poseKey) {
+    const ev = state.lastEvaluation;
+    if (!ev || !ev.action || ev.isBlocked) return false;
+    if (ev.poseKey !== poseKey || ev.saveState !== gs.saveState) return false;
+    if (performance.now() - ev.evaluatedAt > 500) return false;
+    if (ev.laneCount !== Object.keys(gs.saveState.laneSections || {}).length) return false;
+    if (ev.buildingCount !== Object.keys(gs.saveState.buildings || {}).length) return false;
+    return true;
   }
 
   function confirmPlacementAtCursor(keepPlacing) {
-    if (state.mode !== "placing" || !state.activeBlueprint || state.placingBusy) return;
+    if (state.mode !== "placing" || !state.activeBlueprint) return;
     const gs = getGameState();
     const hooks = getHooks();
     if (!gs || !gs.saveState || !hooks) return;
@@ -608,8 +479,24 @@ import {
     clearTimeout(state.evalTimerId);
     state.evalTimerId = 0;
 
-    // Always run an exact validation at the click coordinate
-    const evalRes = evaluatePlacementAtCurrentPose(gs, world.x, world.y);
+    const poseKey = `${Math.round(world.x)}:${Math.round(world.y)}:${state.rotationDeg}`;
+    let evalRes = canReuseLastEvaluation(gs, poseKey)
+      ? state.lastEvaluation
+      : evaluatePlacementAtCurrentPose(gs, world.x, world.y);
+
+    // Re-check funds in case money changed since the cached hover evaluation
+    if (evalRes && !evalRes.isBlocked && !evalRes.unlimited) {
+      const canAffordNow = gs.saveState.money >= evalRes.cost;
+      if (!canAffordNow) {
+        evalRes = {
+          ...evalRes,
+          isBlocked: true,
+          canAfford: false,
+          blockedReason: `Not enough money (${formatMoney(evalRes.cost)})`,
+        };
+      }
+    }
+
     if (!evalRes || evalRes.isBlocked) {
       flashToast(
         evalRes && evalRes.blockedReason ? evalRes.blockedReason : "Cannot place here",
@@ -619,159 +506,33 @@ import {
     }
 
     const blueprint = state.activeBlueprint;
-    const segments = groupBlueprintIntoGluedSegments(blueprint);
+    const actionToCommit =
+      evalRes.action ||
+      buildConstructionActionForBlueprint(
+        gs,
+        blueprint,
+        evalRes.worldX,
+        evalRes.worldY,
+        evalRes.rotationDeg
+      );
 
-    // Small blueprints build in a single instant frame
-    if (blueprint.laneSections.length <= 8 || segments.length <= 1) {
-      try {
-        const freshAction = buildConstructionActionForBlueprint(
-          gs,
-          blueprint,
-          evalRes.worldX,
-          evalRes.worldY,
-          evalRes.rotationDeg
-        );
-        clearGamePreview();
-        hooks.confirmDraftConstruction(gs, freshAction);
-        if (typeof gs.requestUiRefresh === "function") gs.requestUiRefresh();
-        flashToast(`Placed "${blueprint.name}"`);
-        if (keepPlacing) schedulePlacementPreview(true);
-        else setMode("idle", { keepTrayOpen: false });
-      } catch (err) {
-        console.error("[road-blueprints] Failed to confirm blueprint placement:", err);
-        flashToast(`Placement failed: ${err && err.message ? err.message : String(err)}`, true);
-        schedulePlacementPreview(true);
+    try {
+      clearGamePreview();
+      const commit = () => hooks.confirmDraftConstruction(gs, actionToCommit);
+      if (typeof hooks.runRecordedPlayerAction === "function") {
+        hooks.runRecordedPlayerAction(gs, commit);
+      } else {
+        commit();
       }
-      return;
+      if (typeof gs.requestUiRefresh === "function") gs.requestUiRefresh();
+      flashToast(`Placed "${blueprint.name}"`);
+      if (keepPlacing) schedulePlacementPreview(true);
+      else setMode("idle", { keepTrayOpen: false });
+    } catch (err) {
+      console.error("[road-blueprints] Failed to confirm blueprint placement:", err);
+      flashToast(`Placement failed: ${err && err.message ? err.message : String(err)}`, true);
+      schedulePlacementPreview(true);
     }
-
-    // Large blueprints: build piece-by-piece across animation frames so the game stays
-    // responsive and the player watches the interchange construct itself smoothly!
-    clearGamePreview();
-    const runToken = ++state.buildRunToken;
-    const targetSaveState = gs.saveState;
-    state.placingBusy = true;
-    state.buildProgress = { done: 0, total: segments.length, name: blueprint.name };
-    renderTray();
-
-    const placedLaneIdByIdx = new Map();
-    let segCursor = 0;
-    let needsFinalWorkerSync = false;
-    const FRAME_BUDGET_MS = 14;
-
-    const isRunStillValid = () => {
-      if (runToken !== state.buildRunToken) return false;
-      const curGs = getGameState();
-      return Boolean(curGs && curGs === gs && curGs.saveState === targetSaveState);
-    };
-
-    const finishBuild = (error) => {
-      state.buildRafId = 0;
-      if (runToken !== state.buildRunToken) return;
-      state.placingBusy = false;
-      state.buildProgress = null;
-      if (gs && gs.saveState === targetSaveState && typeof gs.requestUiRefresh === "function") {
-        gs.requestUiRefresh();
-      }
-
-      if (error) {
-        console.error("[road-blueprints] Progressive placement error:", error);
-        flashToast(`Placement interrupted: ${error.message || String(error)}`, true);
-      } else {
-        flashToast(`Placed "${blueprint.name}"`);
-      }
-
-      if (!error && keepPlacing && state.mode === "placing") {
-        schedulePlacementPreview(true);
-        renderTray();
-      } else {
-        setMode("idle", { keepTrayOpen: false });
-      }
-    };
-
-    const runNextFrame = () => {
-      state.buildRafId = 0;
-      if (!isRunStillValid()) {
-        if (runToken === state.buildRunToken) {
-          state.placingBusy = false;
-          state.buildProgress = null;
-          renderTray();
-        }
-        return;
-      }
-
-      const frameStart = performance.now();
-
-      try {
-        while (segCursor < segments.length) {
-          const segIndices = segments[segCursor];
-          const { action, createdStepByIdx, reverseContinuesToFix } =
-            buildChunkConstructionAction(
-              gs,
-              blueprint,
-              segIndices,
-              placedLaneIdByIdx,
-              evalRes.worldX,
-              evalRes.worldY,
-              evalRes.rotationDeg
-            );
-
-          hooks.confirmDraftConstruction(gs, action);
-
-          for (const { idx, step } of createdStepByIdx) {
-            placedLaneIdByIdx.set(idx, step.laneSection.id);
-          }
-
-          for (const { existingToId, newFromIdx } of reverseContinuesToFix) {
-            const newFromId = placedLaneIdByIdx.get(newFromIdx);
-            const targetLs = gs.saveState.laneSections[existingToId];
-            if (targetLs && newFromId !== undefined && targetLs.continuesFrom !== newFromId) {
-              targetLs.continuesFrom = newFromId;
-              needsFinalWorkerSync = true;
-            }
-          }
-
-          segCursor++;
-
-          // Yield to let PixiJS render this piece once we exceed our 14ms frame budget
-          if (performance.now() - frameStart >= FRAME_BUDGET_MS) {
-            break;
-          }
-        }
-
-        state.buildProgress = { done: segCursor, total: segments.length, name: blueprint.name };
-        renderTray();
-
-        if (segCursor < segments.length) {
-          state.buildRafId = requestAnimationFrame(runNextFrame);
-        } else {
-          // Final frame: commit any internal junctions & sync reverse continuesFrom links
-          state.buildRafId = requestAnimationFrame(() => {
-            state.buildRafId = 0;
-            if (!isRunStillValid()) return;
-            try {
-              commitInternalJunctionsAfterChunks(gs, blueprint, placedLaneIdByIdx);
-              if (needsFinalWorkerSync && typeof gs.saveState.batchWorkerWorldSync === "function") {
-                gs.saveState.batchWorkerWorldSync(() => {
-                  gs.saveState.updateWorldState(
-                    gs.saveState.laneSections,
-                    gs.saveState.junctions,
-                    gs.saveState.intersections
-                  );
-                });
-              }
-              finishBuild(null);
-            } catch (err) {
-              finishBuild(err);
-            }
-          });
-        }
-      } catch (err) {
-        finishBuild(err);
-      }
-    };
-
-    state.buildRafId = requestAnimationFrame(runNextFrame);
   }
 
   // ---------------------------------------------------------------------------
@@ -876,9 +637,6 @@ import {
   // Mode Transitions
   // ---------------------------------------------------------------------------
   function setMode(nextMode, { keepTrayOpen = false } = {}) {
-    if (state.placingBusy) {
-      cancelActiveProgressiveBuild();
-    }
     if (state.mode === "placing") {
       clearGamePreview();
       state.activeBlueprint = null;
@@ -1582,17 +1340,7 @@ import {
       addSeg("+90°", 90, "Rotate +90° (E)");
       row.appendChild(rotGroup);
 
-      if (state.placingBusy) {
-        const busySpan = document.createElement("span");
-        busySpan.className = "rb-cost-text";
-        if (state.buildProgress && state.buildProgress.total > 0) {
-          const pct = Math.round((state.buildProgress.done / state.buildProgress.total) * 100);
-          busySpan.textContent = `Building ${pct}% (${state.buildProgress.done}/${state.buildProgress.total})`;
-        } else {
-          busySpan.textContent = "Building...";
-        }
-        row.appendChild(busySpan);
-      } else if (ev) {
+      if (ev) {
         const statusSpan = document.createElement("span");
         if (ev.isBlocked) {
           statusSpan.className = "rb-blocked-text";
@@ -2050,7 +1798,7 @@ import {
     const inWorld = Boolean(gs && gs.saveState && gs.mapContainer);
 
     if (!inWorld) {
-      if (state.trayOpen || state.mode !== "idle" || state.placingBusy) {
+      if (state.trayOpen || state.mode !== "idle") {
         setMode("idle", { keepTrayOpen: false });
       }
       hideNativeTooltip();
