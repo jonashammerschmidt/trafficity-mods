@@ -5,7 +5,7 @@ import path from "node:path";
 import vm from "node:vm";
 
 import { AsarReader } from "./asar-reader.mjs";
-import { MODS_DIR, resolveGameDir, resolveModsDataDir } from "./config.mjs";
+import { MODS_DIR, resolveAsarPath, resolveGameDir, resolveModsDataDir } from "./config.mjs";
 import { ModManager } from "./mod-manager.mjs";
 
 const MIME_TYPES = {
@@ -69,7 +69,10 @@ async function loadPlayerSavesStoreFromAsar(asarReader) {
 
 export async function startModProxy(options = {}) {
   const gameDir = resolveGameDir(options.gameDir);
-  const asarPath = path.join(gameDir, "resources", "app.asar");
+  const asarPath = resolveAsarPath(gameDir);
+  if (!asarPath) {
+    throw new Error(`Could not find resources/app.asar or resources/app.original.asar in ${gameDir}`);
+  }
   const modsDir = options.modsDir || MODS_DIR;
   const modsDataDir = options.modsDataDir || resolveModsDataDir();
   const port = options.port ?? 0;

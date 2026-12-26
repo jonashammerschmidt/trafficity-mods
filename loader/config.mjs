@@ -27,6 +27,15 @@ function readLocalConfig() {
   }
 }
 
+export function resolveAsarPath(gameDir) {
+  const resourcesDir = path.join(gameDir, "resources");
+  const primary = path.join(resourcesDir, "app.asar");
+  if (fs.existsSync(primary)) return primary;
+  const original = path.join(resourcesDir, "app.original.asar");
+  if (fs.existsSync(original)) return original;
+  return null;
+}
+
 function findTrafficityInSteamVdf() {
   const vdfCandidates = [
     "C:\\Program Files (x86)\\Steam\\steamapps\\libraryfolders.vdf",
@@ -40,7 +49,7 @@ function findTrafficityInSteamVdf() {
       for (const m of matches) {
         const libPath = m[1].replace(/\\\\/g, "\\");
         const candidate = path.join(libPath, "steamapps", "common", "Trafficity");
-        if (fs.existsSync(path.join(candidate, "resources", "app.asar"))) {
+        if (resolveAsarPath(candidate)) {
           return candidate;
         }
       }
@@ -62,7 +71,7 @@ export function resolveGameDir(cliGameDir = null) {
 
   for (const dir of candidates) {
     const resolved = path.resolve(dir);
-    if (fs.existsSync(path.join(resolved, "resources", "app.asar"))) {
+    if (resolveAsarPath(resolved)) {
       return resolved;
     }
   }

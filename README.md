@@ -6,7 +6,7 @@ A non-invasive, zero-dependency mod loader and mod collection for **Trafficity**
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows-lightgrey)
 
-> **Safe by design:** Zero base-game files are included or modified. Your Steam installation (`resources/app.asar`) stays untouched, and Sentry crash reporting is automatically disabled while modded.
+> **Safe by design:** Zero base-game files are included or modified. Your game archive (`resources/app.asar`) is never modified, and Sentry crash reporting is automatically disabled while modded.
 
 ---
 
@@ -45,6 +45,8 @@ If you want to launch modded directly through Steam:
 npm run install-shim
 ```
 
+This creates a minimal `resources/app/` shim and renames `app.asar` to `app.original.asar` without modifying its contents. You can pass `--vanilla` in Steam's Launch Options to temporarily run unmodded, or re-run `npm run install-shim` after a Steam game update.
+
 To revert back to vanilla at any time:
 
 ```bash
@@ -70,7 +72,7 @@ npm run uninstall-shim
 Instead of patching `resources/app.asar`, the loader intercepts game assets on the fly at runtime via either:
 
 1. **Local Mod Proxy (`--url` mode):** Serves original assets read-only from `app.asar` over `127.0.0.1` and applies mod patches in memory.
-2. **Optional `resources/app/` Shim:** Wraps the game's built-in static server without touching `app.asar`.
+2. **Optional `resources/app/` Shim:** Renames `app.asar` to `app.original.asar` (unmodified) and runs the local mod proxy in-process so Steam's Play button boots modded directly.
 
 For technical details on Electron fuses, bundles, workers, and hooks, see [docs/architecture.md](docs/architecture.md) and [docs/game-mechanics.md](docs/game-mechanics.md).
 

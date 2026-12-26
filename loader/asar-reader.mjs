@@ -1,4 +1,17 @@
 import fsp from "node:fs/promises";
+import { createRequire } from "node:module";
+
+function getRawFsPromises() {
+  if (process.versions && process.versions.electron) {
+    try {
+      const req = createRequire(import.meta.url);
+      return req("original-fs").promises;
+    } catch {
+      // fall back to standard fs/promises
+    }
+  }
+  return fsp;
+}
 
 /**
  * Minimal read-only ASAR archive reader.
@@ -14,7 +27,8 @@ export class AsarReader {
   }
 
   static async open(asarPath) {
-    const handle = await fsp.open(asarPath, "r");
+    const rawFsp = getRawFsPromises();
+    const handle = await rawFsp.open(asarPath, "r");
     try {
       const pickle = Buffer.alloc(16);
       const { bytesRead } = await handle.read(pickle, 0, 16, 0);

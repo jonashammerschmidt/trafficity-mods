@@ -3,9 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { AsarReader } from "./asar-reader.mjs";
-import { MODS_DIR, resolveGameDir, resolveModsDataDir } from "./config.mjs";
+import { MODS_DIR, resolveAsarPath, resolveGameDir, resolveModsDataDir } from "./config.mjs";
 import { ModManager } from "./mod-manager.mjs";
 import { startModProxy } from "./proxy-server.mjs";
+import { getShimStatus, installShim, uninstallShim } from "./shim.mjs";
 
 function parseArgs(argv) {
   const args = { command: argv[0] || "launch", port: 0, gameDir: null, noLaunch: false };
@@ -32,12 +33,26 @@ function printModsSummary(mods) {
 
 async function runStatus(args) {
   const gameDir = resolveGameDir(args.gameDir);
-  const asarPath = path.join(gameDir, "resources", "app.asar");
+  const asarPath = resolveAsarPath(gameDir);
   const exePath = path.join(gameDir, "Trafficity.exe");
+  const shim = getShimStatus(gameDir);
 
   console.log(`[mod-loader] Game directory : ${gameDir}`);
   console.log(`[mod-loader] Trafficity.exe : ${fs.existsSync(exePath) ? "OK" : "MISSING"}`);
-  console.log(`[mod-loader] app.asar       : ${fs.existsSync(asarPath) ? "OK (read-only)" : "MISSING"}`);
+  console.log(
+    `[mod-loader] Game archive   : ${asarPath ? `OK (${path.basename(asarPath)}, read-only)` : "MISSING"}`
+  );
+  console.log(
+    `[mod-loader] Steam shim     : ${
+      shim.active
+        ? `ACTIVE (${shim.shimDir})`
+        : shim.installed && shim.shadowedByAsar
+          ? `SHADOWED BY NEW app.asar (re-run "npm run install-shim")`
+          : shim.foreign
+            ? `UNKNOWN DIRECTORY (${shim.shimDir})`
+            : "NOT INSTALLED"
+    }`
+  );
 
   const asarReader = await AsarReader.open(asarPath);
   const modManager = new ModManager(MODS_DIR, resolveModsDataDir());
@@ -132,17 +147,51 @@ async function runLaunch(args) {
   });
 }
 
+async function runInstallShim(args) {
+  const gameDir = resolveGameDir(args.gameDir);
+  const result = await installShim(gameDir);
+  console.log(
+    `[mod-loader] ${result.updated ? "Updated" : "Installed"} Steam shim at: ${result.shimDir}`
+  );
+  if (result.renamedAsar) {
+    console.log(`[mod-loader] Renamed resources/app.asar -> resources/app.original.asar (unmodified).`);
+  }
+  console.log(`[mod-loader] Mod loader repo : ${result.repoRoot}`);
+  console.log(`[mod-loader] You can now launch Trafficity directly from Steam.`);
+  console.log(`[mod-loader] Tip: Pass --vanilla in Steam launch options to temporarily run unmodded, or run "npm run uninstall-shim" to restore vanilla.`);
+}
+
+async function runUninstallShim(args) {
+  const gameDir = resolveGameDir(args.gameDir);
+  const result = await uninstallShim(gameDir);
+  if (result.removed) {
+    console.log(`[mod-loader] Removed Steam shim: ${result.shimDir}`);
+    if (result.restoredAsar) {
+      console.log(`[mod-loader] Restored resources/app.original.asar -> resources/app.asar.`);
+    }
+    console.log(`[mod-loader] Trafficity will now launch vanilla from Steam.`);
+  } else {
+    console.log(`[mod-loader] Steam shim is not installed (${result.shimDir}).`);
+  }
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.command === "status" || args.command === "check") {
     await runStatus(args);
   } else if (args.command === "launch" || args.command === "serve") {
     await runLaunch(args);
+  } else if (args.command === "install-shim") {
+    await runInstallShim(args);
+  } else if (args.command === "uninstall-shim") {
+    await runUninstallShim(args);
   } else {
     console.log("Usage:");
-    console.log("  node loader/cli.mjs launch [--port=<port>] [--game-dir=<path>] [--no-launch]");
-    console.log("  node loader/cli.mjs serve  [--port=<port>] [--game-dir=<path>]");
-    console.log("  node loader/cli.mjs status [--game-dir=<path>]");
+    console.log("  node loader/cli.mjs launch         [--port=<port>] [--game-dir=<path>] [--no-launch]");
+    console.log("  node loader/cli.mjs serve          [--port=<port>] [--game-dir=<path>]");
+    console.log("  node loader/cli.mjs status         [--game-dir=<path>]");
+    console.log("  node loader/cli.mjs install-shim   [--game-dir=<path>]");
+    console.log("  node loader/cli.mjs uninstall-shim [--game-dir=<path>]");
     process.exitCode = 1;
   }
 }
