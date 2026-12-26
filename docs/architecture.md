@@ -76,3 +76,18 @@ In `electron/static-server.js`, the local server handles:
   - `placeRoundabout` — multi-segment road prefab placement + preview.
   - Rectangle area-delete tool — selecting road/building elements within a bounding box.
   - `batchWorkerWorldSync` — syncing world deltas (`laneSections`, `junctions`, `intersections`) to all workers atomically.
+
+## 5. Verified Modding Notes & Pitfalls
+
+- **Parcel Export Temporal Dead Zone (TDZ):**
+  Parcel emits `e(t.exports, "fnName", () => l); let ..., l = ...;`. Never reference `l` eagerly at the `e(t.exports, ...)` line or `Router.js` will throw `ReferenceError: Cannot access 'l' before initialization` (blank screen). Always wrap captured exports in a lazy arrow function: `(...a) => (l)(...a)`.
+- **Exposing `gameState` & PixiJS `app`:**
+  `attachVideoRecorderHost(r)` in `Router.js` receives `{ getGameState, getApp }` on world load and is a stable anchor for binding `window.__trafficityModAPI`.
+- **Reusing `player-saves/store.js` without copying base-game code:**
+  `player-saves/store.js` inside `app.asar` depends only on Node built-ins (`node:*`). Load it read-only in-memory via `vm.runInThisContext` with a CommonJS wrapper (not `vm.runInNewContext`, which causes cross-realm `Buffer`/`Array` issues).
+- **`GameMultiButton` in `.top-right-pause-control` (34 px height):**
+  `.game-button-icon-square` always occupies `34×34 px` for `option.icon`. Passing `option.label` without `icon` pushes text below the 34 px container so the button appears empty; use `{ icon: "..." }` for compact top-bar buttons.
+- **Worker Counts & Sub-Stepping Performance:**
+  - `CAR_WORKER_COUNT` (`3`), `PATHFINDING_WORKER_COUNT` (`2`), and `HAPPINESS_WORKER_COUNT` (`2`) live in a shared constant module across `Router`, `car-worker`, and `pathfinding-worker`. All spawning, partitioning, `MessageChannel` port-binding, and `pendingWorkers` barriers read them dynamically, so scaling `CAR_WORKER_COUNT` up to `min(8, hardwareConcurrency - 2)` is safe.
+  - The main simulation tick (`n7`) includes a ~21 KB mouse-hover/cursor/road-preview block plus `carRenderSnapshot.capture` and `syncCarGraphicsFromMetadata`. Skipping these on intermediate `ticker-early-tick` sub-steps keeps main-thread sub-step time under ~1 ms.
+  - `car-worker` computes `promotionPassesPerTick` dynamically from `dt` (`Math.ceil(dtMs * MAXIMUM_POSSIBLE_CAR_MAX_SPEED / (1000 * LANE_POINT_SPACING))`) but clamps it to `2` for vanilla `2×` (`33.33 ms`). Raising that clamp (e.g. to `6`) is required for larger `dt` steps (`50 ms` / `83.33 ms`).

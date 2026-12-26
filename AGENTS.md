@@ -87,9 +87,10 @@ mods/<mod-id>/
 ## Development & Testing Workflow
 
 1. Implement/edit loader or mod code in `loader/` or `mods/<mod-id>/`.
-2. Run the proxy launcher (`npm run launch` once implemented) to boot `Trafficity.exe --url=http://127.0.0.1:<port>`.
-3. Press `Ctrl+Shift+J` 5 times rapidly in Trafficity to open Chromium DevTools for console logs, debugging, and live inspection.
-4. Verify:
-   - Zero console errors on startup and when loading a save.
+2. Run `npm run status` to dry-run all patch anchors against `app.asar` before launching.
+3. Run `npm run launch` to boot `Trafficity.exe --url=http://127.0.0.1:<port>`.
+4. Press `Ctrl+Shift+J` 5 times rapidly in Trafficity to open Chromium DevTools for console logs, debugging, and live inspection.
+5. Verify:
+   - Zero console errors on startup and when loading a save (watch out for Parcel TDZ errors when hooking `e(t.exports, ...)` — always use lazy arrow wrappers; see [docs/architecture.md](docs/architecture.md)).
    - Vanilla saves still load and save cleanly (never corrupt save schema; keep mod state separate or backwards-compatible).
    - Launching vanilla Trafficity normally via Steam is completely unaffected.
