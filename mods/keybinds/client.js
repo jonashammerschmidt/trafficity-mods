@@ -802,9 +802,31 @@ function registerAction(actionDef) {
   };
 }
 
+const inputGuards = new Set();
+
+function registerInputGuard(guard) {
+  if (!guard || typeof guard !== "object") return () => {};
+  inputGuards.add(guard);
+  return () => inputGuards.delete(guard);
+}
+
+function shouldYieldToInputGuard(methodName, event, gs) {
+  for (const guard of inputGuards) {
+    const fn = guard && guard[methodName];
+    if (typeof fn !== "function") continue;
+    try {
+      if (fn(event, gs) === true) return true;
+    } catch (err) {
+      console.error(`[mod:keybinds] Input guard "${methodName}" error:`, err);
+    }
+  }
+  return false;
+}
+
 api.keybinds = {
   version: "0.1.0",
   registerAction,
+  registerInputGuard,
   getPreset: () => state.preset,
   setPreset: (presetId) => applyPreset(presetId, true),
   getBindings: () => ({ ...state.bindings }),
@@ -823,6 +845,18 @@ if (Array.isArray(api._pendingKeybindActions)) {
   api._pendingKeybindActions.length = 0;
 }
 
+// Drain any input guards queued by mods that loaded before mods/keybinds
+if (Array.isArray(api._pendingKeybindInputGuards)) {
+  for (const guard of api._pendingKeybindInputGuards) {
+    try {
+      registerInputGuard(guard);
+    } catch (err) {
+      console.error("[mod:keybinds] Failed to register queued input guard:", err);
+    }
+  }
+  api._pendingKeybindInputGuards.length = 0;
+}
+
 // --- Global Input Handlers (Capture Phase) ---
 
 let isCapturingKeyInSettings = false;
@@ -835,6 +869,9 @@ window.addEventListener(
 
     const gs = api.getGameState ? api.getGameState() : null;
     if (!gs || gs.isModalDialogOpen) return;
+
+    // Allow other mods with active interactive modes to claim specific keys
+    if (shouldYieldToInputGuard("shouldYieldKeyDown", event, gs)) return;
 
     // Smart Escape: cancel active tool first before opening Pause Menu
     if (event.key === "Escape" && state.escapeCancelsTool) {
@@ -896,6 +933,7 @@ window.addEventListener(
 
     const gs = api.getGameState ? api.getGameState() : null;
     if (!gs || gs.isModalDialogOpen) return;
+    if (shouldYieldToInputGuard("shouldYieldWheel", event, gs)) return;
     if (event.target instanceof Element && event.target.closest(".ui-wheel-scroll")) return;
 
     event.preventDefault();
