@@ -9,6 +9,8 @@
   },
   "scripts": {
     "launch": "node loader/cli.mjs launch",
+    "serve": "node loader/cli.mjs serve",
+    "status": "node loader/cli.mjs status",
     "install-shim": "node loader/cli.mjs install-shim",
     "uninstall-shim": "node loader/cli.mjs uninstall-shim"
   }

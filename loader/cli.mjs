@@ -1,0 +1,153 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+
+import { AsarReader } from "./asar-reader.mjs";
+import { MODS_DIR, resolveGameDir, resolveModsDataDir } from "./config.mjs";
+import { ModManager } from "./mod-manager.mjs";
+import { startModProxy } from "./proxy-server.mjs";
+
+function parseArgs(argv) {
+  const args = { command: argv[0] || "launch", port: 0, gameDir: null, noLaunch: false };
+  for (const arg of argv.slice(1)) {
+    if (arg.startsWith("--port=")) {
+      args.port = Number(arg.slice("--port=".length)) || 0;
+    } else if (arg.startsWith("--game-dir=")) {
+      args.gameDir = arg.slice("--game-dir=".length);
+    } else if (arg === "--no-launch") {
+      args.noLaunch = true;
+    }
+  }
+  return args;
+}
+
+function printModsSummary(mods) {
+  const enabled = mods.filter((m) => m.enabled);
+  console.log(`[mod-loader] Discovered ${mods.length} mod(s), ${enabled.length} enabled:`);
+  for (const m of mods) {
+    const state = m.enabled ? "ENABLED " : "DISABLED";
+    console.log(`  - [${state}] ${m.id} (${m.name} v${m.version})`);
+  }
+}
+
+async function runStatus(args) {
+  const gameDir = resolveGameDir(args.gameDir);
+  const asarPath = path.join(gameDir, "resources", "app.asar");
+  const exePath = path.join(gameDir, "Trafficity.exe");
+
+  console.log(`[mod-loader] Game directory : ${gameDir}`);
+  console.log(`[mod-loader] Trafficity.exe : ${fs.existsSync(exePath) ? "OK" : "MISSING"}`);
+  console.log(`[mod-loader] app.asar       : ${fs.existsSync(asarPath) ? "OK (read-only)" : "MISSING"}`);
+
+  const asarReader = await AsarReader.open(asarPath);
+  const modManager = new ModManager(MODS_DIR, resolveModsDataDir());
+  await modManager.loadAll();
+  printModsSummary(modManager.mods);
+
+  const distFiles = asarReader
+    .listDir("dist")
+    .filter((f) => /\.(html|js|css)$/.test(f))
+    .map((f) => `/${f}`);
+
+  console.log("\n[mod-loader] Dry-running all patches against app.asar bundles...");
+  let failed = 0;
+  let total = 0;
+
+  for (const urlPath of distFiles) {
+    if (!modManager.hasPatchesFor(urlPath)) continue;
+    const source = await asarReader.readText(`dist${urlPath}`);
+    const { results } = modManager.applyPatches(urlPath, source);
+    for (const r of results) {
+      total++;
+      if (!r.matched) failed++;
+      const tag = r.matched ? "PASS" : "FAIL";
+      console.log(`  [${tag}] ${r.modId}:${r.name} -> ${r.urlPath}${r.reason ? ` (${r.reason})` : ""}`);
+    }
+  }
+
+  await asarReader.close();
+  console.log(`\n[mod-loader] Patch verification: ${total - failed}/${total} passed.`);
+  if (failed > 0) {
+    process.exitCode = 1;
+  }
+}
+
+async function runLaunch(args) {
+  const proxy = await startModProxy({
+    port: args.port,
+    gameDir: args.gameDir,
+  });
+
+  console.log(`[mod-loader] Game directory : ${proxy.gameDir}`);
+  console.log(`[mod-loader] Proxy URL      : ${proxy.url}`);
+  printModsSummary(proxy.modManager.mods);
+
+  let shuttingDown = false;
+  const shutdown = async (reason) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`\n[mod-loader] Shutting down (${reason})...`);
+    await proxy.close();
+  };
+
+  process.on("SIGINT", async () => {
+    await shutdown("SIGINT");
+    process.exit(0);
+  });
+  process.on("SIGTERM", async () => {
+    await shutdown("SIGTERM");
+    process.exit(0);
+  });
+
+  if (args.noLaunch || args.command === "serve") {
+    console.log(`[mod-loader] Running in proxy-only mode. Launch Trafficity with:`);
+    console.log(`  "${path.join(proxy.gameDir, "Trafficity.exe")}" --url=${proxy.url}`);
+    return;
+  }
+
+  const exePath = path.join(proxy.gameDir, "Trafficity.exe");
+  if (!fs.existsSync(exePath)) {
+    await shutdown("missing Trafficity.exe");
+    throw new Error(`Trafficity.exe not found at ${exePath}`);
+  }
+
+  console.log(`[mod-loader] Spawning Trafficity.exe --url=${proxy.url}`);
+  console.log(`[mod-loader] Tip: Press Ctrl+Shift+J 5 times in-game to toggle DevTools.`);
+
+  const child = spawn(exePath, [`--url=${proxy.url}`], {
+    cwd: proxy.gameDir,
+    stdio: "inherit",
+    windowsHide: false,
+  });
+
+  child.on("error", async (err) => {
+    console.error(`[mod-loader] Failed to launch Trafficity.exe: ${err.message}`);
+    await shutdown("spawn error");
+    process.exit(1);
+  });
+
+  child.on("exit", async (code, signal) => {
+    await shutdown(`Trafficity exited (code=${code}, signal=${signal})`);
+    process.exit(code ?? 0);
+  });
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  if (args.command === "status" || args.command === "check") {
+    await runStatus(args);
+  } else if (args.command === "launch" || args.command === "serve") {
+    await runLaunch(args);
+  } else {
+    console.log("Usage:");
+    console.log("  node loader/cli.mjs launch [--port=<port>] [--game-dir=<path>] [--no-launch]");
+    console.log("  node loader/cli.mjs serve  [--port=<port>] [--game-dir=<path>]");
+    console.log("  node loader/cli.mjs status [--game-dir=<path>]");
+    process.exitCode = 1;
+  }
+}
+
+main().catch((err) => {
+  console.error("[mod-loader] Fatal error:", err);
+  process.exit(1);
+});
