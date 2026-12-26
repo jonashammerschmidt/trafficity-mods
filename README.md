@@ -16,6 +16,7 @@ A non-invasive, zero-dependency mod loader and mod collection for **Trafficity**
 | :--- | :--- |
 | **More Simulation Speeds** (`more-simulation-speeds`) | Adds 4x, 8x, and 16x simulation speeds with physics-safe sub-stepping, a frame-budget guard, UI buttons, and hotkeys (`3`/`4`/`5`). |
 | **Extended Keybinds & Presets** (`keybinds`) | Adds shortcuts for all roads, tools, and options with *Trafficity+*, *Reimagined*, and *Custom* presets. |
+| **Road Blueprints** (`road-blueprints`) | Save and place custom road & highway interchange layouts locally (roads and elevations only — no roundabouts, traffic lights, or buildings), with live preview, rotation (`R`/`Q`/`E`), collision/cost checks, and hotkey (`B`). |
 
 ---
 

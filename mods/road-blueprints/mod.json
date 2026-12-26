@@ -1,0 +1,10 @@
+{
+  "id": "road-blueprints",
+  "name": "Road Blueprints",
+  "version": "0.1.0",
+  "description": "Save and place custom road & highway interchange blueprints locally (roads & elevation only — no roundabouts, traffic lights, or buildings).",
+  "enabled": true,
+  "patches": "patches.mjs",
+  "client": "client.js",
+  "api": "api.mjs"
+}
