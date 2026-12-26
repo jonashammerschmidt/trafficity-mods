@@ -1,6 +1,8 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import vm from "node:vm";
 
 import { AsarReader } from "./asar-reader.mjs";
 import { MODS_DIR, resolveAsarPath, resolveGameDir, resolveModsDataDir } from "./config.mjs";
@@ -31,6 +33,35 @@ function printModsSummary(mods) {
   }
 }
 
+function verifyJsSyntax(code, label) {
+  try {
+    new vm.Script(code, { filename: label });
+    return { ok: true };
+  } catch (err) {
+    // Classic vm.Script rejects ES module syntax (import/export/import.meta);
+    // fall back to `node --check` on a temporary .mjs file for ESM bundles.
+    if (
+      err instanceof SyntaxError &&
+      /(?:Cannot use import|Unexpected token 'export'|import\.meta)/.test(err.message)
+    ) {
+      const tmpPath = path.join(os.tmpdir(), `trafficity-syntax-check-${process.pid}-${Date.now()}.mjs`);
+      try {
+        fs.writeFileSync(tmpPath, code, "utf8");
+        execFileSync(process.execPath, ["--check", tmpPath], { stdio: "pipe" });
+        return { ok: true };
+      } catch (checkErr) {
+        const stderr = checkErr.stderr ? String(checkErr.stderr).trim().split("\n")[0] : checkErr.message;
+        return { ok: false, reason: stderr || "ESM syntax check failed" };
+      } finally {
+        try {
+          fs.unlinkSync(tmpPath);
+        } catch {}
+      }
+    }
+    return { ok: false, reason: err.message };
+  }
+}
+
 async function runStatus(args) {
   const gameDir = resolveGameDir(args.gameDir);
   const asarPath = resolveAsarPath(gameDir);
@@ -55,34 +86,48 @@ async function runStatus(args) {
   );
 
   const asarReader = await AsarReader.open(asarPath);
-  const modManager = new ModManager(MODS_DIR, resolveModsDataDir());
-  await modManager.loadAll();
-  printModsSummary(modManager.mods);
-
-  const distFiles = asarReader
-    .listDir("dist")
-    .filter((f) => /\.(html|js|css)$/.test(f))
-    .map((f) => `/${f}`);
-
-  console.log("\n[mod-loader] Dry-running all patches against app.asar bundles...");
   let failed = 0;
   let total = 0;
+  let syntaxFailed = 0;
 
-  for (const urlPath of distFiles) {
-    if (!modManager.hasPatchesFor(urlPath)) continue;
-    const source = await asarReader.readText(`dist${urlPath}`);
-    const { results } = modManager.applyPatches(urlPath, source);
-    for (const r of results) {
-      total++;
-      if (!r.matched) failed++;
-      const tag = r.matched ? "PASS" : "FAIL";
-      console.log(`  [${tag}] ${r.modId}:${r.name} -> ${r.urlPath}${r.reason ? ` (${r.reason})` : ""}`);
+  try {
+    const modManager = new ModManager(MODS_DIR, resolveModsDataDir());
+    await modManager.loadAll();
+    printModsSummary(modManager.mods);
+
+    const distFiles = asarReader
+      .listDir("dist")
+      .filter((f) => /\.(html|js|css)$/.test(f))
+      .map((f) => `/${f}`);
+
+    console.log("\n[mod-loader] Dry-running all patches against app.asar bundles...");
+
+    for (const urlPath of distFiles) {
+      if (!modManager.hasPatchesFor(urlPath)) continue;
+      const source = await asarReader.readText(`dist${urlPath}`);
+      const { code, results } = modManager.applyPatches(urlPath, source);
+      for (const r of results) {
+        total++;
+        if (!r.matched) failed++;
+        const tag = r.matched ? "PASS" : "FAIL";
+        console.log(`  [${tag}] ${r.modId}:${r.name} -> ${r.urlPath}${r.reason ? ` (${r.reason})` : ""}`);
+      }
+      if (/\.(?:js|mjs)$/.test(urlPath)) {
+        const syn = verifyJsSyntax(code, urlPath);
+        if (!syn.ok) {
+          syntaxFailed++;
+          console.log(`  [FAIL] syntax-check -> ${urlPath} (${syn.reason})`);
+        } else {
+          console.log(`  [PASS] syntax-check -> ${urlPath}`);
+        }
+      }
     }
+  } finally {
+    await asarReader.close();
   }
 
-  await asarReader.close();
   console.log(`\n[mod-loader] Patch verification: ${total - failed}/${total} passed.`);
-  if (failed > 0) {
+  if (failed > 0 || syntaxFailed > 0) {
     process.exitCode = 1;
   }
 }

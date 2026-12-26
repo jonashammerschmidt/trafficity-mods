@@ -1,7 +1,16 @@
+import {
+  DEG_TO_RAD,
+  buildChunkConstructionAction as buildChunkAction,
+  buildConstructionActionForBlueprint as buildFullAction,
+  captureBlueprintFromLaneSections,
+  findLaneSectionsInWorldRect,
+  groupBlueprintIntoGluedSegments,
+  normalizeDeg,
+} from "./geometry.js";
+
 (() => {
   const MOD_ID = "road-blueprints";
   const API_BASE = `/api/mods/${MOD_ID}`;
-  const DEG_TO_RAD = Math.PI / 180;
 
   const api = (window.__trafficityModAPI = window.__trafficityModAPI || {});
 
@@ -32,10 +41,11 @@
     lastTransformKey: "",
     previewBuiltForBlocked: null, // null | false | true
     evalTimerId: 0,
-    evalPending: false,
     lastEvalTime: 0,
     lastEvaluation: null,
     placingBusy: false,
+    buildRunToken: 0,
+    buildRafId: 0,
     buildProgress: null, // { done, total, name }
 
     // Right-click drag vs click detection
@@ -68,30 +78,10 @@
   }
 
   function isEditableTarget(target) {
+    if (typeof api.isEditableTarget === "function") return api.isEditableTarget(target);
     if (!target || !(target instanceof Element)) return false;
     const tag = target.tagName;
     return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
-  }
-
-  function normalizeAngle(rad) {
-    let a = rad;
-    while (a > Math.PI) a -= 2 * Math.PI;
-    while (a <= -Math.PI) a += 2 * Math.PI;
-    return a;
-  }
-
-  function normalizeDeg(deg) {
-    let d = ((deg % 360) + 360) % 360;
-    if (d === 360) d = 0;
-    return d;
-  }
-
-  function round2(n) {
-    return Math.round(n * 100) / 100;
-  }
-
-  function round4(n) {
-    return Math.round(n * 10000) / 10000;
   }
 
   function formatMoney(amount) {
@@ -211,347 +201,31 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Blueprint Capture (Selection -> Normalized JSON)
-  // ---------------------------------------------------------------------------
-  function collectRoundaboutLaneSectionIds(saveState) {
-    const ids = new Set();
-    const roundabouts = saveState && saveState.roundabouts;
-    if (!roundabouts) return ids;
-    for (const rb of Object.values(roundabouts)) {
-      if (!rb) continue;
-      if (Array.isArray(rb.laneSectionIds)) {
-        for (const id of rb.laneSectionIds) ids.add(id);
-      }
-      if (Array.isArray(rb.ringLaneSectionIds)) {
-        for (const id of rb.ringLaneSectionIds) ids.add(id);
-      }
-      if (rb.network && Array.isArray(rb.network.laneSectionIds)) {
-        for (const id of rb.network.laneSectionIds) ids.add(id);
-      }
-    }
-    return ids;
-  }
-
-  function findLaneSectionsInWorldRect(gs, minX, minY, maxX, maxY) {
-    const saveState = gs.saveState;
-    const allLanes = saveState.laneSections || {};
-    const roundaboutLaneIds = collectRoundaboutLaneSectionIds(saveState);
-    const matched = [];
-
-    for (const ls of Object.values(allLanes)) {
-      if (!ls || !ls.points || ls.points.length === 0) continue;
-      if (roundaboutLaneIds.has(ls.id)) continue;
-
-      const pts = ls.points;
-      const len = pts.length;
-      let insideCount = 0;
-      for (let i = 0; i < len; i++) {
-        const x = pts.x(i);
-        const y = pts.y(i);
-        if (x >= minX && x <= maxX && y >= minY && y <= maxY) {
-          insideCount++;
-        }
-      }
-      if (insideCount > 0 && insideCount * 2 >= len) {
-        matched.push(ls);
-      }
-    }
-    return matched;
-  }
-
-  function captureBlueprintFromLaneSections(gs, selectedLanes) {
-    if (!selectedLanes || selectedLanes.length === 0) return null;
-
-    const saveState = gs.saveState;
-    const selectedLaneIds = new Set(selectedLanes.map((ls) => ls.id));
-    const laneIdToLocalIdx = new Map();
-    selectedLanes.forEach((ls, idx) => laneIdToLocalIdx.set(ls.id, idx));
-
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    let minElevation = Infinity;
-    let maxElevation = -Infinity;
-
-    for (const ls of selectedLanes) {
-      const pts = ls.points;
-      for (let i = 0; i < pts.length; i++) {
-        const x = pts.x(i);
-        const y = pts.y(i);
-        const el = pts.elevation(i);
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
-        if (el < minElevation) minElevation = el;
-        if (el > maxElevation) maxElevation = el;
-      }
-    }
-
-    const centerX = (minX + maxX) / 2;
-    const centerY = (minY + maxY) / 2;
-    const width = Math.max(1, maxX - minX);
-    const height = Math.max(1, maxY - minY);
-
-    const allJunctions = saveState.junctions || {};
-    const includedJunctions = [];
-    const junctionIdToLocalIdx = new Map();
-
-    for (const j of Object.values(allJunctions)) {
-      if (!j || !j.leftTargetLanePoint || !j.rightTargetLanePoint || !Array.isArray(j.laneEnds)) {
-        continue;
-      }
-      if (!selectedLaneIds.has(j.leftTargetLanePoint.laneSectionId)) continue;
-      if (!selectedLaneIds.has(j.rightTargetLanePoint.laneSectionId)) continue;
-      if (j.laneEnds.length === 0) continue;
-      if (!j.laneEnds.every((e) => selectedLaneIds.has(e.laneSectionId))) continue;
-
-      const localIdx = includedJunctions.length;
-      junctionIdToLocalIdx.set(j.id, localIdx);
-      includedJunctions.push({
-        direction: j.direction,
-        isKeepClear: Boolean(j.isKeepClear),
-        leftTargetLanePoint: {
-          laneSectionIdx: laneIdToLocalIdx.get(j.leftTargetLanePoint.laneSectionId),
-          pointIndex: j.leftTargetLanePoint.pointIndex,
-        },
-        rightTargetLanePoint: {
-          laneSectionIdx: laneIdToLocalIdx.get(j.rightTargetLanePoint.laneSectionId),
-          pointIndex: j.rightTargetLanePoint.pointIndex,
-        },
-        laneEnds: j.laneEnds.map((e) => ({
-          laneSectionIdx: laneIdToLocalIdx.get(e.laneSectionId),
-          pointIndex: e.pointIndex,
-        })),
-      });
-    }
-
-    const mapLane = (id) =>
-      id !== undefined && laneIdToLocalIdx.has(id) ? laneIdToLocalIdx.get(id) : null;
-    const mapJunc = (id) =>
-      id !== undefined && junctionIdToLocalIdx.has(id) ? junctionIdToLocalIdx.get(id) : null;
-
-    const mapEndOnly = (obj) => {
-      if (!obj || typeof obj !== "object") return null;
-      const out = {};
-      let any = false;
-      for (const k of [
-        "frontLeft",
-        "frontRight",
-        "backLeft",
-        "backRight",
-        "frontOppositeDirection",
-        "backOppositeDirection",
-      ]) {
-        const mapped = mapLane(obj[k]);
-        if (mapped !== null) {
-          out[k] = mapped;
-          any = true;
-        }
-      }
-      return any ? out : null;
-    };
-
-    const serializedLanes = [];
-    const previewPolylines = [];
-    const maxDim = Math.max(width, height, 1);
-
-    for (const ls of selectedLanes) {
-      const pts = ls.points;
-      const pointTuples = [];
-      const poly = [];
-      const stride = Math.max(1, Math.floor(pts.length / 18));
-
-      for (let i = 0; i < pts.length; i++) {
-        const dx = pts.x(i) - centerX;
-        const dy = pts.y(i) - centerY;
-        const a = pts.a(i);
-        const el = pts.elevation(i);
-        const curv = pts.curvature(i);
-        pointTuples.push([round2(dx), round2(dy), round4(a), round2(el), round4(curv)]);
-
-        if (i === 0 || i === pts.length - 1 || i % stride === 0) {
-          poly.push([round4(dx / maxDim), round4(dy / maxDim), Math.round(el)]);
-        }
-      }
-
-      previewPolylines.push(poly);
-
-      const junctionIdsOnLeft = Array.isArray(ls.junctionIdsOnLeft)
-        ? ls.junctionIdsOnLeft.map(mapJunc).filter((v) => v !== null)
-        : [];
-      const junctionIdsOnRight = Array.isArray(ls.junctionIdsOnRight)
-        ? ls.junctionIdsOnRight.map(mapJunc).filter((v) => v !== null)
-        : [];
-
-      serializedLanes.push({
-        points: pointTuples,
-        continuesFrom: mapLane(ls.continuesFrom),
-        continuesTo: mapLane(ls.continuesTo),
-        leftGluedLaneSectionIdx: mapLane(ls.leftGluedLaneSectionId),
-        rightGluedLaneSectionIdx: mapLane(ls.rightGluedLaneSectionId),
-        oppositeDirectionGluedLaneSectionIdx: mapLane(ls.oppositeDirectionGluedLaneSectionId),
-        oppositeDirectionStartGluedLaneSectionIdx: mapLane(
-          ls.oppositeDirectionStartGluedLaneSectionId
-        ),
-        oppositeDirectionEndGluedLaneSectionIdx: mapLane(ls.oppositeDirectionEndGluedLaneSectionId),
-        endOnlyGluedLaneSectionIdxs: mapEndOnly(ls.endOnlyGluedLaneSectionIds),
-        junctionIdsOnLeft,
-        junctionIdsOnRight,
-        junctionIdxAtStart: mapJunc(ls.junctionIdAtStart),
-        junctionIdxAtEnd: mapJunc(ls.junctionIdAtEnd),
-      });
-    }
-
-    return {
-      laneSections: serializedLanes,
-      junctions: includedJunctions,
-      bounds: {
-        width: Math.round(width),
-        height: Math.round(height),
-        minElevation: Math.round(minElevation),
-        maxElevation: Math.round(maxElevation),
-      },
-      previewPolylines,
-    };
-  }
-
-  // ---------------------------------------------------------------------------
-  // Blueprint -> ConstructionAction (Rotation + Translation + Draft IDs)
+  // Blueprint -> ConstructionAction (delegated to ./geometry.js)
   // ---------------------------------------------------------------------------
   function buildConstructionActionForBlueprint(gs, blueprint, centerX, centerY, rotationDeg) {
-    const hooks = getHooks();
-    if (!hooks || typeof hooks.getLanePoints !== "function") {
-      throw new Error("Road Blueprints hooks are not initialized");
-    }
-    const LanePoints = hooks.getLanePoints();
-    const angleRad = rotationDeg * DEG_TO_RAD;
-    const cos = Math.cos(angleRad);
-    const sin = Math.sin(angleRad);
+    return buildFullAction(gs, blueprint, centerX, centerY, rotationDeg, getHooks());
+  }
 
-    const laneDraftId = (idx) => (idx !== null && idx !== undefined ? -(idx + 1) : undefined);
-    const juncDraftId = (idx) => (idx !== null && idx !== undefined ? -(idx + 1) : undefined);
-
-    const steps = [];
-    const draftLaneMap = {};
-
-    for (let i = 0; i < blueprint.laneSections.length; i++) {
-      const src = blueprint.laneSections[i];
-      const id = laneDraftId(i);
-      const ptsArr = new Array(src.points.length);
-
-      for (let p = 0; p < src.points.length; p++) {
-        const tuple = src.points[p];
-        const dx = tuple[0];
-        const dy = tuple[1];
-        const a = tuple[2];
-        const el = tuple[3];
-        const curv = tuple[4] || 0;
-        ptsArr[p] = {
-          x: centerX + dx * cos - dy * sin,
-          y: centerY + dx * sin + dy * cos,
-          a: normalizeAngle(a + angleRad),
-          elevation: el,
-          curvature: curv,
-        };
-      }
-
-      const endOnlySrc = src.endOnlyGluedLaneSectionIdxs;
-      let endOnlyGluedLaneSectionIds;
-      if (endOnlySrc && typeof endOnlySrc === "object") {
-        endOnlyGluedLaneSectionIds = {
-          frontLeft: laneDraftId(endOnlySrc.frontLeft),
-          frontRight: laneDraftId(endOnlySrc.frontRight),
-          backLeft: laneDraftId(endOnlySrc.backLeft),
-          backRight: laneDraftId(endOnlySrc.backRight),
-          frontOppositeDirection: laneDraftId(endOnlySrc.frontOppositeDirection),
-          backOppositeDirection: laneDraftId(endOnlySrc.backOppositeDirection),
-        };
-      }
-
-      const laneSection = {
-        id,
-        points: LanePoints.fromArray(ptsArr),
-        continuesFrom: laneDraftId(src.continuesFrom),
-        continuesTo: laneDraftId(src.continuesTo),
-        merges: [],
-        turnsLeftOnTo: [],
-        turnsRightOnTo: [],
-        receivesLeftTurnFrom: [],
-        receivesRightTurnFrom: [],
-        leftGluedLaneSectionId: laneDraftId(src.leftGluedLaneSectionIdx),
-        rightGluedLaneSectionId: laneDraftId(src.rightGluedLaneSectionIdx),
-        oppositeDirectionGluedLaneSectionId: laneDraftId(src.oppositeDirectionGluedLaneSectionIdx),
-        oppositeDirectionStartGluedLaneSectionId: laneDraftId(
-          src.oppositeDirectionStartGluedLaneSectionIdx
-        ),
-        oppositeDirectionEndGluedLaneSectionId: laneDraftId(
-          src.oppositeDirectionEndGluedLaneSectionIdx
-        ),
-        endOnlyGluedLaneSectionIds,
-        junctionIdsOnLeft: Array.isArray(src.junctionIdsOnLeft)
-          ? src.junctionIdsOnLeft.map(juncDraftId).filter((v) => v !== undefined)
-          : [],
-        junctionIdsOnRight: Array.isArray(src.junctionIdsOnRight)
-          ? src.junctionIdsOnRight.map(juncDraftId).filter((v) => v !== undefined)
-          : [],
-        junctionIdAtStart: juncDraftId(src.junctionIdxAtStart),
-        junctionIdAtEnd: juncDraftId(src.junctionIdxAtEnd),
-      };
-
-      draftLaneMap[id] = laneSection;
-      steps.push({
-        type: "create lane section",
-        isProhibited: false,
-        laneSection,
-      });
-    }
-
-    const junctions = Array.isArray(blueprint.junctions) ? blueprint.junctions : [];
-    for (let j = 0; j < junctions.length; j++) {
-      const srcJ = junctions[j];
-      const baseJunction = {
-        id: juncDraftId(j),
-        direction: srcJ.direction,
-        isKeepClear: Boolean(srcJ.isKeepClear),
-        leftTargetLanePoint: {
-          laneSectionId: laneDraftId(srcJ.leftTargetLanePoint.laneSectionIdx),
-          pointIndex: srcJ.leftTargetLanePoint.pointIndex,
-        },
-        rightTargetLanePoint: {
-          laneSectionId: laneDraftId(srcJ.rightTargetLanePoint.laneSectionIdx),
-          pointIndex: srcJ.rightTargetLanePoint.pointIndex,
-        },
-        laneEnds: srcJ.laneEnds.map((e) => ({
-          laneSectionId: laneDraftId(e.laneSectionIdx),
-          pointIndex: e.pointIndex,
-        })),
-      };
-
-      try {
-        const { crossablePathSet, lockCount } = hooks.computeJunctionPathSet(
-          baseJunction,
-          draftLaneMap,
-          gs.saveState.drivingSide
-        );
-        steps.push({
-          type: "create junction",
-          junction: {
-            ...baseJunction,
-            crossablePathSet,
-            lockCount,
-          },
-        });
-      } catch (err) {
-        console.warn("[road-blueprints] Skipping internal junction rebuild:", err);
-      }
-    }
-
-    return {
-      exists: true,
-      steps,
-    };
+  function buildChunkConstructionAction(
+    gs,
+    blueprint,
+    segmentIndicesList,
+    placedLaneIdByIdx,
+    centerX,
+    centerY,
+    rotationDeg
+  ) {
+    return buildChunkAction(
+      gs,
+      blueprint,
+      segmentIndicesList,
+      placedLaneIdByIdx,
+      centerX,
+      centerY,
+      rotationDeg,
+      getHooks()
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -627,7 +301,6 @@
   function clearGamePreview() {
     clearTimeout(state.evalTimerId);
     state.evalTimerId = 0;
-    state.evalPending = false;
     state.previewBuiltForBlocked = null;
     state.lastEvaluation = null;
     state.lastTransformKey = "";
@@ -797,197 +470,14 @@
   // ---------------------------------------------------------------------------
   // Progressive Piece-by-Piece Builder (keeps game responsive on large blueprints)
   // ---------------------------------------------------------------------------
-  function groupBlueprintIntoGluedSegments(blueprint) {
-    const n = blueprint.laneSections.length;
-    const parent = Array.from({ length: n }, (_, i) => i);
-    const find = (x) => {
-      while (parent[x] !== x) {
-        parent[x] = parent[parent[x]];
-        x = parent[x];
-      }
-      return x;
-    };
-    const union = (a, b) => {
-      if (a === null || a === undefined || b === null || b === undefined) return;
-      if (a < 0 || a >= n || b < 0 || b >= n) return;
-      const ra = find(a);
-      const rb = find(b);
-      if (ra !== rb) parent[ra] = rb;
-    };
-
-    for (let i = 0; i < n; i++) {
-      const s = blueprint.laneSections[i];
-      union(i, s.leftGluedLaneSectionIdx);
-      union(i, s.rightGluedLaneSectionIdx);
-      union(i, s.oppositeDirectionGluedLaneSectionIdx);
-      union(i, s.oppositeDirectionStartGluedLaneSectionIdx);
-      union(i, s.oppositeDirectionEndGluedLaneSectionIdx);
-      if (s.endOnlyGluedLaneSectionIdxs) {
-        for (const v of Object.values(s.endOnlyGluedLaneSectionIdxs)) {
-          union(i, v);
-        }
-      }
+  function cancelActiveProgressiveBuild() {
+    state.buildRunToken++;
+    if (state.buildRafId) {
+      cancelAnimationFrame(state.buildRafId);
+      state.buildRafId = 0;
     }
-
-    const groupsMap = new Map();
-    for (let i = 0; i < n; i++) {
-      const root = find(i);
-      if (!groupsMap.has(root)) groupsMap.set(root, []);
-      groupsMap.get(root).push(i);
-    }
-
-    // Sort segments: lower elevation first (ground roads before bridges), then outward from center
-    const segments = Array.from(groupsMap.values()).map((indices) => {
-      let minElev = Infinity;
-      let sumDist = 0;
-      let count = 0;
-      for (const idx of indices) {
-        const pts = blueprint.laneSections[idx].points;
-        if (pts.length > 0) {
-          const mid = pts[Math.floor(pts.length / 2)];
-          if (mid[3] < minElev) minElev = mid[3];
-          sumDist += Math.hypot(mid[0], mid[1]);
-          count++;
-        }
-      }
-      return {
-        indices,
-        minElev: Number.isFinite(minElev) ? minElev : 0,
-        avgDist: count > 0 ? sumDist / count : 0,
-      };
-    });
-
-    segments.sort((a, b) => a.minElev - b.minElev || a.avgDist - b.avgDist);
-    return segments.map((s) => s.indices);
-  }
-
-  function buildChunkConstructionAction(
-    gs,
-    blueprint,
-    segmentIndicesList,
-    placedLaneIdByIdx,
-    centerX,
-    centerY,
-    rotationDeg
-  ) {
-    const hooks = getHooks();
-    const LanePoints = hooks.getLanePoints();
-    const angleRad = rotationDeg * DEG_TO_RAD;
-    const cos = Math.cos(angleRad);
-    const sin = Math.sin(angleRad);
-
-    const chunkIdxSet = new Set(segmentIndicesList);
-    const draftIdByIdx = new Map();
-    let nextDraftId = -1;
-    for (const idx of segmentIndicesList) {
-      draftIdByIdx.set(idx, nextDraftId--);
-    }
-
-    const resolveLaneId = (idx) => {
-      if (idx === null || idx === undefined) return undefined;
-      if (placedLaneIdByIdx.has(idx)) return placedLaneIdByIdx.get(idx);
-      if (draftIdByIdx.has(idx)) return draftIdByIdx.get(idx);
-      return undefined;
-    };
-
-    const steps = [];
-    const createdStepByIdx = [];
-    const reverseContinuesToFix = []; // { existingToId, newFromIdx }
-
-    for (const idx of segmentIndicesList) {
-      const src = blueprint.laneSections[idx];
-      const draftId = draftIdByIdx.get(idx);
-      const ptsArr = new Array(src.points.length);
-
-      for (let p = 0; p < src.points.length; p++) {
-        const tuple = src.points[p];
-        ptsArr[p] = {
-          x: centerX + tuple[0] * cos - tuple[1] * sin,
-          y: centerY + tuple[0] * sin + tuple[1] * cos,
-          a: normalizeAngle(tuple[2] + angleRad),
-          elevation: tuple[3],
-          curvature: tuple[4] || 0,
-        };
-      }
-
-      const endOnlySrc = src.endOnlyGluedLaneSectionIdxs;
-      let endOnlyGluedLaneSectionIds;
-      if (endOnlySrc && typeof endOnlySrc === "object") {
-        endOnlyGluedLaneSectionIds = {
-          frontLeft: resolveLaneId(endOnlySrc.frontLeft),
-          frontRight: resolveLaneId(endOnlySrc.frontRight),
-          backLeft: resolveLaneId(endOnlySrc.backLeft),
-          backRight: resolveLaneId(endOnlySrc.backRight),
-          frontOppositeDirection: resolveLaneId(endOnlySrc.frontOppositeDirection),
-          backOppositeDirection: resolveLaneId(endOnlySrc.backOppositeDirection),
-        };
-      }
-
-      const continuesFromId = resolveLaneId(src.continuesFrom);
-      const continuesToId = resolveLaneId(src.continuesTo);
-
-      const laneSection = {
-        id: draftId,
-        points: LanePoints.fromArray(ptsArr),
-        continuesFrom: continuesFromId,
-        continuesTo: continuesToId,
-        merges: [],
-        turnsLeftOnTo: [],
-        turnsRightOnTo: [],
-        receivesLeftTurnFrom: [],
-        receivesRightTurnFrom: [],
-        leftGluedLaneSectionId: resolveLaneId(src.leftGluedLaneSectionIdx),
-        rightGluedLaneSectionId: resolveLaneId(src.rightGluedLaneSectionIdx),
-        oppositeDirectionGluedLaneSectionId: resolveLaneId(src.oppositeDirectionGluedLaneSectionIdx),
-        oppositeDirectionStartGluedLaneSectionId: resolveLaneId(
-          src.oppositeDirectionStartGluedLaneSectionIdx
-        ),
-        oppositeDirectionEndGluedLaneSectionId: resolveLaneId(
-          src.oppositeDirectionEndGluedLaneSectionIdx
-        ),
-        endOnlyGluedLaneSectionIds,
-        junctionIdsOnLeft: [],
-        junctionIdsOnRight: [],
-        junctionIdAtStart: undefined,
-        junctionIdAtEnd: undefined,
-      };
-
-      const step = {
-        type: "create lane section",
-        isProhibited: false,
-        laneSection,
-      };
-      steps.push(step);
-      createdStepByIdx.push({ idx, step });
-
-      // If continuesFrom already exists in the world (from an earlier chunk), link it via native step
-      if (src.continuesFrom !== null && src.continuesFrom !== undefined && placedLaneIdByIdx.has(src.continuesFrom)) {
-        steps.push({
-          type: "create continues link",
-          fromLaneSectionId: placedLaneIdByIdx.get(src.continuesFrom),
-          toLaneSectionId: draftId,
-        });
-      }
-
-      // If continuesTo already exists in the world (from an earlier chunk), back-link its continuesFrom after commit
-      if (
-        src.continuesTo !== null &&
-        src.continuesTo !== undefined &&
-        placedLaneIdByIdx.has(src.continuesTo) &&
-        !chunkIdxSet.has(src.continuesTo)
-      ) {
-        reverseContinuesToFix.push({
-          existingToId: placedLaneIdByIdx.get(src.continuesTo),
-          newFromIdx: idx,
-        });
-      }
-    }
-
-    return {
-      action: { exists: true, steps },
-      createdStepByIdx,
-      reverseContinuesToFix,
-    };
+    state.placingBusy = false;
+    state.buildProgress = null;
   }
 
   function commitInternalJunctionsAfterChunks(gs, blueprint, placedLaneIdByIdx) {
@@ -1158,6 +648,8 @@
     // Large blueprints: build piece-by-piece across animation frames so the game stays
     // responsive and the player watches the interchange construct itself smoothly!
     clearGamePreview();
+    const runToken = ++state.buildRunToken;
+    const targetSaveState = gs.saveState;
     state.placingBusy = true;
     state.buildProgress = { done: 0, total: segments.length, name: blueprint.name };
     renderTray();
@@ -1167,10 +659,20 @@
     let needsFinalWorkerSync = false;
     const FRAME_BUDGET_MS = 14;
 
+    const isRunStillValid = () => {
+      if (runToken !== state.buildRunToken) return false;
+      const curGs = getGameState();
+      return Boolean(curGs && curGs === gs && curGs.saveState === targetSaveState);
+    };
+
     const finishBuild = (error) => {
+      state.buildRafId = 0;
+      if (runToken !== state.buildRunToken) return;
       state.placingBusy = false;
       state.buildProgress = null;
-      if (typeof gs.requestUiRefresh === "function") gs.requestUiRefresh();
+      if (gs && gs.saveState === targetSaveState && typeof gs.requestUiRefresh === "function") {
+        gs.requestUiRefresh();
+      }
 
       if (error) {
         console.error("[road-blueprints] Progressive placement error:", error);
@@ -1188,8 +690,13 @@
     };
 
     const runNextFrame = () => {
-      if (!gs || !gs.saveState) {
-        finishBuild(new Error("Game state unavailable"));
+      state.buildRafId = 0;
+      if (!isRunStillValid()) {
+        if (runToken === state.buildRunToken) {
+          state.placingBusy = false;
+          state.buildProgress = null;
+          renderTray();
+        }
         return;
       }
 
@@ -1236,10 +743,12 @@
         renderTray();
 
         if (segCursor < segments.length) {
-          requestAnimationFrame(runNextFrame);
+          state.buildRafId = requestAnimationFrame(runNextFrame);
         } else {
           // Final frame: commit any internal junctions & sync reverse continuesFrom links
-          requestAnimationFrame(() => {
+          state.buildRafId = requestAnimationFrame(() => {
+            state.buildRafId = 0;
+            if (!isRunStillValid()) return;
             try {
               commitInternalJunctionsAfterChunks(gs, blueprint, placedLaneIdByIdx);
               if (needsFinalWorkerSync && typeof gs.saveState.batchWorkerWorldSync === "function") {
@@ -1262,7 +771,7 @@
       }
     };
 
-    requestAnimationFrame(runNextFrame);
+    state.buildRafId = requestAnimationFrame(runNextFrame);
   }
 
   // ---------------------------------------------------------------------------
@@ -1367,6 +876,9 @@
   // Mode Transitions
   // ---------------------------------------------------------------------------
   function setMode(nextMode, { keepTrayOpen = false } = {}) {
+    if (state.placingBusy) {
+      cancelActiveProgressiveBuild();
+    }
     if (state.mode === "placing") {
       clearGamePreview();
       state.activeBlueprint = null;
@@ -2429,7 +1941,7 @@
     if (isEditableTarget(e.target)) {
       if (e.key === "Escape" && (state.mode === "naming" || state.renamingId)) {
         e.preventDefault();
-        e.stopPropagation();
+        e.stopImmediatePropagation();
         state.renamingId = null;
         setMode("idle", { keepTrayOpen: true });
       }
@@ -2437,9 +1949,10 @@
     }
 
     if (e.key === "Escape") {
-      if (state.mode !== "idle" || state.trayOpen) {
+      if (state.mode !== "idle" || state.trayOpen || state.renamingId) {
         e.preventDefault();
-        e.stopPropagation();
+        e.stopImmediatePropagation();
+        state.renamingId = null;
         setMode("idle", { keepTrayOpen: false });
         return;
       }
@@ -2449,19 +1962,19 @@
       const k = e.key.toLowerCase();
       if (k === "r") {
         e.preventDefault();
-        e.stopPropagation();
+        e.stopImmediatePropagation();
         rotatePlacement(e.shiftKey ? -15 : 15);
         return;
       }
       if (k === "q") {
         e.preventDefault();
-        e.stopPropagation();
+        e.stopImmediatePropagation();
         rotatePlacement(-90);
         return;
       }
       if (k === "e") {
         e.preventDefault();
-        e.stopPropagation();
+        e.stopImmediatePropagation();
         rotatePlacement(90);
         return;
       }
@@ -2474,45 +1987,35 @@
   const keybindsModEnabled =
     Array.isArray(api.mods) && api.mods.some((m) => m.id === "keybinds" && m.enabled);
 
-  if (keybindsModEnabled) {
-    const register = (def) => {
-      if (api.keybinds && typeof api.keybinds.registerAction === "function") {
-        api.keybinds.registerAction(def);
-      } else {
-        api._pendingKeybindActions = api._pendingKeybindActions || [];
-        api._pendingKeybindActions.push(def);
-      }
-    };
-
-    register({
-      id: "road-blueprints:togglePanel",
-      modId: MOD_ID,
-      category: "tools",
-      label: "Toggle Road Blueprints",
-      presets: { trafficityPlus: "b", reimagined: "b" },
-      run: () => toggleBlueprintTray(),
+  if (keybindsModEnabled && typeof api.onService === "function") {
+    let registered = false;
+    api.onService("keybinds", (keybinds) => {
+      if (registered) return;
+      registered = true;
+      keybinds.registerAction({
+        id: "road-blueprints:togglePanel",
+        modId: MOD_ID,
+        category: "tools",
+        label: "Toggle Road Blueprints",
+        presets: { trafficityPlus: "b", reimagined: "b" },
+        run: () => toggleBlueprintTray(),
+      });
+      keybinds.registerInputGuard({
+        shouldYieldKeyDown(event) {
+          if (event.key === "Escape" && (state.trayOpen || state.mode !== "idle" || state.renamingId)) {
+            return true;
+          }
+          if (state.mode === "placing" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+            const k = event.key.toLowerCase();
+            return k === "r" || k === "q" || k === "e";
+          }
+          return false;
+        },
+        shouldYieldWheel() {
+          return state.mode === "placing";
+        },
+      });
     });
-
-    const inputGuard = {
-      shouldYieldKeyDown(event) {
-        if (state.mode !== "placing" && state.mode !== "selecting") return false;
-        if (event.key === "Escape") return true;
-        if (state.mode === "placing" && !event.ctrlKey && !event.metaKey && !event.altKey) {
-          const k = event.key.toLowerCase();
-          return k === "r" || k === "q" || k === "e";
-        }
-        return false;
-      },
-      shouldYieldWheel() {
-        return state.mode === "placing";
-      },
-    };
-    if (api.keybinds && typeof api.keybinds.registerInputGuard === "function") {
-      api.keybinds.registerInputGuard(inputGuard);
-    } else {
-      api._pendingKeybindInputGuards = api._pendingKeybindInputGuards || [];
-      api._pendingKeybindInputGuards.push(inputGuard);
-    }
   } else {
     window.addEventListener("keydown", (e) => {
       if (e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
@@ -2533,15 +2036,29 @@
     if (state.trayOpen) positionTrayAboveToolbar();
   });
 
+  let syncIntervalId = 0;
+
+  function stopToolbarObserver() {
+    if (toolbarObserver) {
+      toolbarObserver.disconnect();
+      toolbarObserver = null;
+    }
+  }
+
   function syncWithGameUi() {
     const gs = getGameState();
     const inWorld = Boolean(gs && gs.saveState && gs.mapContainer);
 
     if (!inWorld) {
-      if (state.trayOpen || state.mode !== "idle") {
+      if (state.trayOpen || state.mode !== "idle" || state.placingBusy) {
         setMode("idle", { keepTrayOpen: false });
       }
       hideNativeTooltip();
+      stopToolbarObserver();
+      if (syncIntervalId) {
+        clearInterval(syncIntervalId);
+        syncIntervalId = 0;
+      }
       return;
     }
 
@@ -2563,12 +2080,13 @@
 
   function startToolbarObserver() {
     if (toolbarObserver) return;
+    const root = document.getElementById("root") || document.body;
     toolbarObserver = new MutationObserver(() => {
       if (getToolbarRow() && !document.querySelector('[data-rb-toolbar-btn="true"]')) {
         ensureToolbarButtonMounted();
       }
     });
-    toolbarObserver.observe(document.body, { childList: true, subtree: true });
+    toolbarObserver.observe(root, { childList: true, subtree: true });
   }
 
   if (typeof api.onGameReady === "function") {
@@ -2577,9 +2095,11 @@
       startToolbarObserver();
       syncWithGameUi();
       fetchBlueprintList();
+      if (!syncIntervalId) {
+        syncIntervalId = setInterval(syncWithGameUi, 250);
+      }
     });
   }
-  setInterval(syncWithGameUi, 250);
 
   api._roadBlueprintsActive = false;
   api._roadBlueprintsTick = (gs) => {

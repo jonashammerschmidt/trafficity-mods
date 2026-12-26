@@ -1,4 +1,4 @@
-const ROUTER_BUNDLE_RE = /^\/Router\.[a-f0-9]+\.js$/;
+import { createExportHook } from "../../loader/patch-utils.mjs";
 
 /**
  * Minimal, resilient Router.js hooks for mods/keybinds:
@@ -8,34 +8,14 @@ const ROUTER_BUNDLE_RE = /^\/Router\.[a-f0-9]+\.js$/;
  *    resets active drag/brush state.
  */
 export const patches = [
-  {
+  createExportHook({
     name: "expose-vanilla-keybindings-setter",
-    match: ROUTER_BUNDLE_RE,
-    transform(code) {
-      const re = /(e\(t\.exports,"setActiveKeyBindings",\(\)=>([A-Za-z0-9_$]+)\))/;
-      if (!re.test(code)) {
-        return { code, matched: false, reason: "setActiveKeyBindings export anchor not found" };
-      }
-      const patched = code.replace(
-        re,
-        '$1,(window.__trafficityModAPI=window.__trafficityModAPI||{},window.__trafficityModAPI._setVanillaKeyBindings=(..._a)=>($2)(..._a))'
-      );
-      return { code: patched, matched: true };
-    },
-  },
-  {
+    exportName: "setActiveKeyBindings",
+    hookPath: "_setVanillaKeyBindings",
+  }),
+  createExportHook({
     name: "expose-resetAreaDeleteInteraction",
-    match: ROUTER_BUNDLE_RE,
-    transform(code) {
-      const re = /(e\(t\.exports,"resetAreaDeleteInteraction",\(\)=>([A-Za-z0-9_$]+)\))/;
-      if (!re.test(code)) {
-        return { code, matched: false, reason: "resetAreaDeleteInteraction export anchor not found" };
-      }
-      const patched = code.replace(
-        re,
-        '$1,(window.__trafficityModAPI=window.__trafficityModAPI||{},window.__trafficityModAPI._resetAreaDeleteInteraction=(..._a)=>($2)(..._a))'
-      );
-      return { code: patched, matched: true };
-    },
-  },
+    exportName: "resetAreaDeleteInteraction",
+    hookPath: "_resetAreaDeleteInteraction",
+  }),
 ];

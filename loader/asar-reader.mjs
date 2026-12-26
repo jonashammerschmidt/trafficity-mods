@@ -36,8 +36,17 @@ export class AsarReader {
         throw new Error(`Invalid ASAR file (too short): ${asarPath}`);
       }
 
+const MAX_HEADER_BYTES = 64 * 1024 * 1024; // 64 MB safety cap for ASAR header JSON
+
       const headerSize = pickle.readUInt32LE(4);
       const jsonByteLength = pickle.readUInt32LE(12);
+      if (
+        jsonByteLength === 0 ||
+        jsonByteLength > MAX_HEADER_BYTES ||
+        headerSize < jsonByteLength + 8
+      ) {
+        throw new Error(`Invalid ASAR header lengths in ${asarPath}`);
+      }
       const dataOffset = headerSize + 8;
 
       const jsonBuf = Buffer.alloc(jsonByteLength);
@@ -102,10 +111,18 @@ export class AsarReader {
   }
 
   async readFile(relPath) {
+    if (!this.handle) {
+      throw new Error("AsarReader is closed");
+    }
     const entry = this._getEntry(relPath);
     if (!entry || entry.offset === undefined) {
       const err = new Error(`File not found in ASAR: ${relPath}`);
       err.code = "ENOENT";
+      throw err;
+    }
+    if (entry.unpacked) {
+      const err = new Error(`File is unpacked outside ASAR: ${relPath}`);
+      err.code = "ERR_ASAR_UNPACKED";
       throw err;
     }
 

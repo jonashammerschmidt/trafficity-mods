@@ -12,6 +12,7 @@
     "launch": "node loader/cli.mjs launch",
     "serve": "node loader/cli.mjs serve",
     "status": "node loader/cli.mjs status",
+    "test": "node --test test/*.test.mjs",
     "install-shim": "node loader/cli.mjs install-shim",
     "uninstall-shim": "node loader/cli.mjs uninstall-shim"
   }

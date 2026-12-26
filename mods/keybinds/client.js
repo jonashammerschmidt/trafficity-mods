@@ -1,3 +1,13 @@
+import {
+  applyBindingWithSwap,
+  comboFromKeyboardEvent,
+  detectPreset as detectPresetFromActions,
+  eventMatchesCombo,
+  formatComboLabel,
+  getPresetBindings as getPresetBindingsFromActions,
+  normalizeCombo,
+} from "./logic.js";
+
 const MOD_ID = "keybinds";
 
 const PRESETS = {
@@ -32,16 +42,6 @@ const CATEGORIES = [
   { id: "simulation", label: "Simulation speed" },
   { id: "camera", label: "Camera" },
 ];
-
-const HELD_VANILLA_ACTIONS = new Set([
-  "panUp",
-  "panDown",
-  "panLeft",
-  "panRight",
-  "zoomIn",
-  "zoomOut",
-  "disableSnapping",
-]);
 
 const ROAD_DEFINITIONS_BY_KEY = {
   "road.singleLane": "Single lane",
@@ -138,14 +138,13 @@ function cycleBuildMode(gs, api) {
     return;
   }
   if (mode === "place roundabout") {
-    if (typeof ss.roundaboutLaneCount === "number" && ss.roundaboutLaneCount >= 1 && !ROUNDABOUT_SIZES.includes(ss.roundaboutSize)) {
+    const idx = ROUNDABOUT_SIZES.indexOf(ss.roundaboutSize);
+    if (idx !== -1) {
+      ss.roundaboutSize = ROUNDABOUT_SIZES[(idx + 1) % ROUNDABOUT_SIZES.length];
+    } else if (typeof ss.roundaboutLaneCount === "number" && ss.roundaboutLaneCount >= 1) {
       ss.roundaboutLaneCount = (ss.roundaboutLaneCount % 3) + 1;
     } else {
-      const idx = ROUNDABOUT_SIZES.indexOf(ss.roundaboutSize);
-      ss.roundaboutSize = ROUNDABOUT_SIZES[(idx + 1) % ROUNDABOUT_SIZES.length];
-      if (typeof ss.roundaboutLaneCount === "number") {
-        ss.roundaboutLaneCount = (ss.roundaboutLaneCount % 3) + 1;
-      }
+      ss.roundaboutSize = ROUNDABOUT_SIZES[0];
     }
     gs.requestUiRefresh();
     return;
@@ -477,164 +476,19 @@ const BUILTIN_ACTIONS = [
   },
 ];
 
-// --- Key Combo Formatting & Matching ---
-
-const MODIFIER_KEYS = new Set(["shift", "control", "alt", "meta", "os", "altgraph"]);
-const UNBINDABLE_KEYS = new Set(["escape", "meta", "os", "contextmenu", "dead", "unidentified", "process"]);
-
-function normalizeSingleKey(rawKey) {
-  if (!rawKey) return "";
-  const k = rawKey.toLowerCase();
-  if (k === "add") return "+";
-  if (k === "subtract") return "-";
-  return k;
-}
-
-function normalizeCombo(combo) {
-  if (!combo || typeof combo !== "string") return "";
-  if (combo === " ") return " ";
-  const trimmed = combo.trim();
-  if (!trimmed) return "";
-  const parts = trimmed.split("+");
-  // Handle literal "+" key (e.g. "+" or "ctrl++")
-  if (trimmed === "+") return "+";
-  if (trimmed.endsWith("++")) {
-    const mods = parts.slice(0, -2).map((p) => p.toLowerCase());
-    return formatCanonicalCombo(mods, "+");
-  }
-  const key = normalizeSingleKey(parts[parts.length - 1]);
-  const mods = parts.slice(0, -1).map((p) => p.toLowerCase());
-  return formatCanonicalCombo(mods, key);
-}
-
-function formatCanonicalCombo(mods, key) {
-  const ordered = [];
-  if (mods.includes("ctrl") || mods.includes("control")) ordered.push("ctrl");
-  if (mods.includes("alt")) ordered.push("alt");
-  if (mods.includes("shift")) ordered.push("shift");
-  if (!key) return "";
-  return ordered.length ? `${ordered.join("+")}+${key}` : key;
-}
-
-function comboFromKeyboardEvent(e, heldOnly = false) {
-  const key = normalizeSingleKey(e.key);
-  if (!key || UNBINDABLE_KEYS.has(key)) return null;
-  if (heldOnly) {
-    if (key === "control" || key === "alt" || key === "shift" || !MODIFIER_KEYS.has(key)) {
-      return key;
-    }
-    return null;
-  }
-  if (MODIFIER_KEYS.has(key)) return null;
-  const mods = [];
-  if (e.ctrlKey || e.metaKey) mods.push("ctrl");
-  if (e.altKey) mods.push("alt");
-  // Don't require Shift modifier for shifted symbol keys like "+" or "?"
-  const isShiftedSymbol = key === "+" || key === "?" || key === "!";
-  if (e.shiftKey && !isShiftedSymbol) mods.push("shift");
-  return formatCanonicalCombo(mods, key);
-}
-
-function eventMatchesCombo(e, combo) {
-  if (!combo) return false;
-  const norm = normalizeCombo(combo);
-  if (!norm) return false;
-
-  // Special case: bare space
-  if (norm === " ") {
-    return e.key === " " && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
-  }
-
-  let reqCtrl = false;
-  let reqAlt = false;
-  let reqShift = false;
-  let mainKey = norm;
-
-  if (norm !== "+") {
-    const tokens = norm.endsWith("++")
-      ? [...norm.slice(0, -2).split("+"), "+"]
-      : norm.split("+");
-    mainKey = tokens[tokens.length - 1];
-    for (let i = 0; i < tokens.length - 1; i++) {
-      if (tokens[i] === "ctrl") reqCtrl = true;
-      else if (tokens[i] === "alt") reqAlt = true;
-      else if (tokens[i] === "shift") reqShift = true;
-    }
-  }
-
-  if ((e.ctrlKey || e.metaKey) !== reqCtrl) return false;
-  if (e.altKey !== reqAlt) return false;
-
-  const evKey = normalizeSingleKey(e.key);
-  // Support numpad + / - and main keyboard + / - (even when + needs Shift on US/DE layouts)
-  if (mainKey === "+") {
-    return (evKey === "+" || e.code === "NumpadAdd" || e.code === "BracketRight" && evKey === "+");
-  }
-  if (mainKey === "-") {
-    return (evKey === "-" || e.code === "NumpadSubtract") && e.shiftKey === reqShift;
-  }
-
-  if (e.shiftKey !== reqShift) return false;
-  if (evKey === mainKey) return true;
-  if (/^[0-9]$/.test(mainKey) && e.code === `Digit${mainKey}`) return true;
-  return false;
-}
-
-const KEY_LABELS = {
-  " ": "Space",
-  shift: "Shift",
-  ctrl: "Ctrl",
-  control: "Ctrl",
-  alt: "Alt",
-  tab: "Tab",
-  enter: "Enter",
-  backspace: "Backspace",
-  delete: "Del",
-  insert: "Ins",
-  home: "Home",
-  end: "End",
-  pageup: "PgUp",
-  pagedown: "PgDn",
-  arrowup: "↑",
-  arrowdown: "↓",
-  arrowleft: "←",
-  arrowright: "→",
-  "+": "+",
-  "-": "-",
-};
-
-function formatComboLabel(combo) {
-  if (!combo) return "—";
-  if (combo === " ") return "Space";
-  const norm = normalizeCombo(combo);
-  if (!norm) return "—";
-  const tokens =
-    norm === "+"
-      ? ["+"]
-      : norm.endsWith("++")
-        ? [...norm.slice(0, -2).split("+"), "+"]
-        : norm.split("+");
-  return tokens
-    .map((tok) => {
-      if (KEY_LABELS[tok]) return KEY_LABELS[tok];
-      if (/^f[0-9]{1,2}$/.test(tok) || tok.length === 1) return tok.toUpperCase();
-      return tok.charAt(0).toUpperCase() + tok.slice(1);
-    })
-    .join(" + ");
-}
-
-function isEditableTarget(target) {
-  if (!target || !(target instanceof Element)) return false;
-  const tag = target.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
-}
-
 // --- Core Registry & State ---
 
 const api = (window.__trafficityModAPI = window.__trafficityModAPI || {});
 const actions = new Map();
 for (const action of BUILTIN_ACTIONS) {
   actions.set(action.id, action);
+}
+
+function isEditableTarget(target) {
+  if (typeof api.isEditableTarget === "function") return api.isEditableTarget(target);
+  if (!target || !(target instanceof Element)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 }
 
 let state = {
@@ -648,26 +502,11 @@ let uiRefreshCallback = null;
 let loadedFromDisk = false;
 
 function getPresetBindings(presetId) {
-  const pid = PRESETS[presetId] ? presetId : "trafficityPlus";
-  const map = {};
-  for (const [id, action] of actions) {
-    map[id] = normalizeCombo((action.presets && action.presets[pid]) || "");
-  }
-  return map;
-}
-
-function matchesPreset(presetId, bindings) {
-  const expected = getPresetBindings(presetId);
-  for (const id of actions.keys()) {
-    if (normalizeCombo(bindings[id] || "") !== expected[id]) return false;
-  }
-  return true;
+  return getPresetBindingsFromActions(actions, presetId, PRESETS);
 }
 
 function detectPreset(bindings) {
-  if (matchesPreset("reimagined", bindings)) return "reimagined";
-  if (matchesPreset("trafficityPlus", bindings)) return "trafficityPlus";
-  return "custom";
+  return detectPresetFromActions(actions, bindings, PRESETS);
 }
 
 function syncVanillaHeldBindings() {
@@ -692,14 +531,21 @@ function syncVanillaHeldBindings() {
   api._setVanillaKeyBindings(vanillaMap);
 }
 
-async function persistState() {
-  if (api.settings && typeof api.settings.save === "function") {
-    try {
-      await api.settings.save(MOD_ID, state);
-    } catch (err) {
+let persistChain = Promise.resolve();
+function persistState() {
+  if (!api.settings || typeof api.settings.save !== "function") return;
+  const snapshot = {
+    preset: state.preset,
+    wheelElevationModifier: state.wheelElevationModifier,
+    escapeCancelsTool: state.escapeCancelsTool,
+    bindings: { ...state.bindings },
+  };
+  persistChain = persistChain
+    .catch(() => {})
+    .then(() => api.settings.save(MOD_ID, snapshot))
+    .catch((err) => {
       console.warn("[mod:keybinds] Failed to persist settings:", err);
-    }
-  }
+    });
 }
 
 function applyPreset(presetId, save = true) {
@@ -715,21 +561,7 @@ function applyPreset(presetId, save = true) {
 }
 
 function setBinding(actionId, combo) {
-  const action = actions.get(actionId);
-  if (!action) return;
-  const norm = normalizeCombo(combo);
-  // Swap if another action of the same kind already uses this exact combo
-  if (norm) {
-    const prev = state.bindings[actionId] || "";
-    for (const [otherId, otherAction] of actions) {
-      if (otherId !== actionId && Boolean(otherAction.held) === Boolean(action.held)) {
-        if (normalizeCombo(state.bindings[otherId] || "") === norm) {
-          state.bindings[otherId] = prev;
-        }
-      }
-    }
-  }
-  state.bindings[actionId] = norm;
+  if (!applyBindingWithSwap(actions, state.bindings, actionId, combo)) return;
   state.preset = detectPreset(state.bindings);
   syncVanillaHeldBindings();
   persistState();
@@ -832,6 +664,10 @@ api.keybinds = {
   getBindings: () => ({ ...state.bindings }),
   formatComboLabel,
 };
+
+if (typeof api.registerService === "function") {
+  api.registerService("keybinds", api.keybinds);
+}
 
 // Drain any actions queued by mods that loaded before mods/keybinds
 if (Array.isArray(api._pendingKeybindActions)) {

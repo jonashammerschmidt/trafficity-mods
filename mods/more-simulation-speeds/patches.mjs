@@ -1,6 +1,36 @@
-const ROUTER_BUNDLE_RE = /^\/Router\.[a-f0-9]+\.js$/;
-const CAR_WORKER_BUNDLE_RE = /^\/car-worker\.[a-f0-9]+\.js$/;
-const WORKER_COUNT_BUNDLES_RE = /^\/(?:Router|car-worker|pathfinding-worker)\.[a-f0-9]+\.js$/;
+import {
+  CAR_WORKER_BUNDLE_RE,
+  ROUTER_BUNDLE_RE,
+  WORKER_COUNT_BUNDLES_RE,
+} from "../../loader/patch-utils.mjs";
+
+function hasBalancedBraces(snippet) {
+  let depth = 0;
+  let inStr = null;
+  let escaped = false;
+  for (let i = 0; i < snippet.length; i++) {
+    const ch = snippet[i];
+    if (inStr) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === inStr) {
+        inStr = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      inStr = ch;
+    } else if (ch === "{") {
+      depth++;
+    } else if (ch === "}") {
+      depth--;
+      if (depth < 0) return false;
+    }
+  }
+  return depth === 0 && inStr === null;
+}
 
 export const patches = [
   {
@@ -65,8 +95,12 @@ export const patches = [
       if (!captureRe.test(code)) {
         return { code, matched: false, reason: "carRenderSnapshot.capture anchor not found" };
       }
-      if (!uiPreviewBlockRe.test(code)) {
+      const uiPreviewMatch = code.match(uiPreviewBlockRe);
+      if (!uiPreviewMatch) {
         return { code, matched: false, reason: "UI preview block anchor not found" };
+      }
+      if (!hasBalancedBraces(uiPreviewMatch[2])) {
+        return { code, matched: false, reason: "UI preview block has unbalanced braces" };
       }
       if (!syncRe.test(code)) {
         return { code, matched: false, reason: "syncCarGraphicsFromMetadata anchor not found" };

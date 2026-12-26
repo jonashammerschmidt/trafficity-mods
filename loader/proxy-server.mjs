@@ -2,11 +2,17 @@ import fsp from "node:fs/promises";
 import http from "node:http";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 import { AsarReader } from "./asar-reader.mjs";
 import { MODS_DIR, resolveAsarPath, resolveGameDir, resolveModsDataDir } from "./config.mjs";
+import { isAllowedMutatingRequest, safeDecodeURIComponent, sendJson } from "./http-utils.mjs";
 import { ModManager } from "./mod-manager.mjs";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const CLIENT_RUNTIME_PATH = path.join(__dirname, "client-runtime.js");
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -41,12 +47,8 @@ function setIsolationHeaders(res) {
 }
 
 function normalizeUrlSubpath(rawPath) {
-  let decoded;
-  try {
-    decoded = decodeURIComponent(rawPath);
-  } catch {
-    return null;
-  }
+  const decoded = safeDecodeURIComponent(rawPath);
+  if (decoded === null) return null;
   const normalized = path.posix.normalize("/" + decoded.replace(/\\/g, "/"));
   if (normalized.includes("..")) return null;
   return normalized.replace(/^\/+/, "");
@@ -78,9 +80,21 @@ export async function startModProxy(options = {}) {
   const port = options.port ?? 0;
 
   const asarReader = await AsarReader.open(asarPath);
-  const saveStore = await loadPlayerSavesStoreFromAsar(asarReader);
-  const modManager = new ModManager(modsDir, modsDataDir);
-  await modManager.loadAll();
+  let saveStore;
+  let modManager;
+  try {
+    saveStore = options.saveStore || (await loadPlayerSavesStoreFromAsar(asarReader));
+    modManager = new ModManager(modsDir, modsDataDir);
+    await modManager.loadAll();
+  } catch (err) {
+    await asarReader.close();
+    throw err;
+  }
+
+  // Cache patched bundle text per urlPath so spawning multiple workers doesn't
+  // repeatedly re-read and re-transform multi-megabyte bundles from app.asar.
+  const patchedBundleCache = new Map();
+  let actualPort = port;
 
   const listDevSaveIds = () =>
     asarReader
@@ -101,10 +115,15 @@ export async function startModProxy(options = {}) {
       TEXT_EXTENSIONS.has(ext) &&
       modManager.hasPatchesFor(urlPathForPatches)
     ) {
-      const source = await asarReader.readText(asarRelPath);
-      const { code } = modManager.applyPatches(urlPathForPatches, source);
+      let patchedCode = patchedBundleCache.get(urlPathForPatches);
+      if (patchedCode === undefined) {
+        const source = await asarReader.readText(asarRelPath);
+        const { code } = modManager.applyPatches(urlPathForPatches, source);
+        patchedCode = code;
+        patchedBundleCache.set(urlPathForPatches, patchedCode);
+      }
       res.setHeader("Cache-Control", "no-store");
-      res.end(code);
+      res.end(patchedCode);
       return;
     }
 
@@ -117,6 +136,12 @@ export async function startModProxy(options = {}) {
       const url = new URL(req.url || "/", "http://127.0.0.1");
       setIsolationHeaders(res);
 
+      // Protect all state-mutating API endpoints from cross-origin / DNS-rebinding calls
+      if (url.pathname.startsWith("/api/") && !isAllowedMutatingRequest(req, actualPort)) {
+        sendJson(res, 403, { error: "Forbidden origin or host" });
+        return;
+      }
+
       // 1. Mod loader & custom mod APIs
       if (
         url.pathname === "/api/mods" ||
@@ -127,19 +152,9 @@ export async function startModProxy(options = {}) {
         if (handled) return;
       }
 
-      // 2. Mod client scripts (served fresh from disk for fast reload iteration)
-      const modClientMatch = url.pathname.match(/^\/__mods\/([^/]+)\/client\.js$/);
-      if (modClientMatch && req.method === "GET") {
-        const modId = decodeURIComponent(modClientMatch[1]);
-        const clientFile = modManager.getClientFilePath(modId);
-        if (!clientFile) {
-          res.statusCode = 404;
-          res.setHeader("Content-Type", "text/plain; charset=utf-8");
-          res.end("Mod client script not found");
-          return;
-        }
-        const js = await fsp.readFile(clientFile, "utf8");
-        console.log(`[mod-loader] Served client script /__mods/${modId}/client.js`);
+      // 2. Shared loader client runtime
+      if (url.pathname === "/__loader/runtime.js" && req.method === "GET") {
+        const js = await fsp.readFile(CLIENT_RUNTIME_PATH, "utf8");
         res.statusCode = 200;
         res.setHeader("Content-Type", "text/javascript; charset=utf-8");
         res.setHeader("Cache-Control", "no-store");
@@ -147,7 +162,28 @@ export async function startModProxy(options = {}) {
         return;
       }
 
-      // 3. Vanilla Trafficity APIs (exact same contract as electron/static-server.js)
+      // 3. Mod client scripts & sibling ES modules (served fresh from disk for fast reload iteration)
+      const modAssetMatch = url.pathname.match(/^\/__mods\/([^/]+)\/(.+)$/);
+      if (modAssetMatch && req.method === "GET") {
+        const modId = safeDecodeURIComponent(modAssetMatch[1]);
+        const subPath = normalizeUrlSubpath(modAssetMatch[2]);
+        const assetFile =
+          modId && subPath ? modManager.resolveModModulePath(modId, subPath) : null;
+        if (!assetFile) {
+          res.statusCode = 404;
+          res.setHeader("Content-Type", "text/plain; charset=utf-8");
+          res.end("Mod script not found");
+          return;
+        }
+        const js = await fsp.readFile(assetFile, "utf8");
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "text/javascript; charset=utf-8");
+        res.setHeader("Cache-Control", "no-store");
+        res.end(js);
+        return;
+      }
+
+      // 4. Vanilla Trafficity APIs (exact same contract as electron/static-server.js)
       if (url.pathname === "/api/dev-saves") {
         res.setHeader("Content-Type", "application/json; charset=utf-8");
         res.end(JSON.stringify(listDevSaveIds()));
@@ -172,6 +208,11 @@ export async function startModProxy(options = {}) {
         return;
       }
 
+      if (url.pathname.startsWith("/api/")) {
+        sendJson(res, 404, { error: "API endpoint not found" });
+        return;
+      }
+
       if (url.pathname.startsWith("/dev-saves/")) {
         const sub = normalizeUrlSubpath(url.pathname.slice("/dev-saves/".length));
         const asarRel = sub ? `src/dev-saves/${sub}` : null;
@@ -184,7 +225,7 @@ export async function startModProxy(options = {}) {
         return;
       }
 
-      // 4. Static frontend & worker bundles from dist/ inside app.asar (with SPA fallback)
+      // 5. Static frontend & worker bundles from dist/ inside app.asar (with SPA fallback)
       const rel = url.pathname === "/" ? "index.html" : normalizeUrlSubpath(url.pathname);
       let asarRel = rel ? `dist/${rel}` : "dist/index.html";
       let patchUrlPath = url.pathname === "/" ? "/index.html" : url.pathname;
@@ -213,16 +254,21 @@ export async function startModProxy(options = {}) {
 
   const server = http.createServer(requestListener);
 
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(port, "127.0.0.1", () => {
-      server.removeListener("error", reject);
-      resolve();
+  try {
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(port, "127.0.0.1", () => {
+        server.removeListener("error", reject);
+        resolve();
+      });
     });
-  });
+  } catch (err) {
+    await asarReader.close();
+    throw err;
+  }
 
   const addr = server.address();
-  const actualPort = typeof addr === "object" && addr ? addr.port : port;
+  actualPort = typeof addr === "object" && addr ? addr.port : port;
   const baseUrl = `http://127.0.0.1:${actualPort}`;
 
   const close = async () => {

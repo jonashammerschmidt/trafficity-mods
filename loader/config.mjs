@@ -9,6 +9,17 @@ const __dirname = path.dirname(__filename);
 export const REPO_ROOT = path.resolve(__dirname, "..");
 export const MODS_DIR = path.join(REPO_ROOT, "mods");
 
+function readLoaderVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
+    return typeof pkg.version === "string" && pkg.version ? pkg.version : "0.1.0";
+  } catch {
+    return "0.1.0";
+  }
+}
+
+export const LOADER_VERSION = readLoaderVersion();
+
 const DEFAULT_STEAM_PATHS = [
   "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Trafficity",
   "C:\\Program Files\\Steam\\steamapps\\common\\Trafficity",

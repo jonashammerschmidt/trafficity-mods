@@ -49,6 +49,8 @@ In `electron/static-server.js`, the local server handles:
 
 ## 3. Frontend & Worker Bundles
 
+**Local paths (Windows):** Default Steam install is `C:\Program Files (x86)\Steam\steamapps\common\Trafficity` (`resources\app.asar`, ~688 MB uncompressed). `app.asar` starts with a 16-byte Chromium Pickle header (`uint32`×4: 2nd `uint32` + 8 = `dataOffset`, 4th `uint32` = header JSON byte length); `loader/asar-reader.mjs` reads slices directly without extracting.
+
 `dist/index.html` defines a `<script type="importmap">` mapping Parcel IDs to hashed files:
 - `dist/transit-city-game.<hash>.js` (~442 KB) — Entry point.
 - `dist/Router.<hash>.js` (~3.65 MB) — Main React UI, PixiJS rendering, road/building tools, save/load, main loop, `setSimSpeed`.
