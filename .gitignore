@@ -1,0 +1,10 @@
+# Never commit extracted game files, saves, or local config
+.cache/
+extracted/
+local.config.json
+*.asar
+*.sav
+*.meta
+node_modules/
+.DS_Store
+Thumbs.db

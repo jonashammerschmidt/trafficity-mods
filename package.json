@@ -1,0 +1,15 @@
+{
+  "name": "trafficity-mods",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Non-invasive mod loader and community mods for Trafficity (Steam App-ID 5185750)",
+  "type": "module",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "launch": "node loader/cli.mjs launch",
+    "install-shim": "node loader/cli.mjs install-shim",
+    "uninstall-shim": "node loader/cli.mjs uninstall-shim"
+  }
+}
