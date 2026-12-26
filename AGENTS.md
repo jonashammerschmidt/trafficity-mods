@@ -35,7 +35,7 @@ Before making changes, read:
   - Binary: `Trafficity.exe`
   - Archive: `resources\app.asar` (~688 MB; standard Chromium Pickle ASAR header, no compression)
 - **Player Saves & Settings:** `%APPDATA%\Trafficity\saves\`
-  - Saves are gzip-compressed JSON (`*.sav`, URL-encoded filenames like `Damn%20City.sav`).
+  - Saves are gzip-compressed JSON (`*.sav`, URL-encoded filenames like `My%20City.sav`).
   - Mod data (e.g. saved blueprints, mod configs) should be stored in a dedicated folder such as `%APPDATA%\Trafficity\mods\` (or a user-configured path) so it never collides with vanilla saves.
 
 ---

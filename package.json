@@ -2,6 +2,7 @@
   "name": "trafficity-mods",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "Non-invasive mod loader and community mods for Trafficity (Steam App-ID 5185750)",
   "type": "module",
   "engines": {
