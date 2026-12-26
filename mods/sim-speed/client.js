@@ -10,21 +10,59 @@ function isEditableTarget(target) {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 }
 
-window.addEventListener("keydown", (event) => {
-  if (event.repeat || event.ctrlKey || event.altKey || event.metaKey) return;
-  if (isEditableTarget(event.target)) return;
+const api = (window.__trafficityModAPI = window.__trafficityModAPI || {});
+const keybindsModEnabled =
+  Array.isArray(api.mods) && api.mods.some((m) => m.id === "keybinds" && m.enabled);
 
-  const speed = HOTKEY_SPEEDS[event.key];
-  if (!speed) return;
+if (keybindsModEnabled) {
+  const register = (def) => {
+    if (api.keybinds && typeof api.keybinds.registerAction === "function") {
+      api.keybinds.registerAction(def);
+    } else {
+      api._pendingKeybindActions = api._pendingKeybindActions || [];
+      api._pendingKeybindActions.push(def);
+    }
+  };
 
-  const api = window.__trafficityModAPI;
-  if (!api) return;
-  const gs = api.getGameState();
-  if (!gs || gs.isModalDialogOpen) return;
+  register({
+    id: "sim-speed:speed4x",
+    modId: "sim-speed",
+    category: "simulation",
+    label: "Speed 4x (Sim Speed Mod)",
+    presets: { trafficityPlus: "3", reimagined: "" },
+    run: (_gs, modApi) => modApi.setSimSpeed(4, { unpause: true }),
+  });
+  register({
+    id: "sim-speed:speed8x",
+    modId: "sim-speed",
+    category: "simulation",
+    label: "Speed 8x (Sim Speed Mod)",
+    presets: { trafficityPlus: "4", reimagined: "" },
+    run: (_gs, modApi) => modApi.setSimSpeed(8, { unpause: true }),
+  });
+  register({
+    id: "sim-speed:speed16x",
+    modId: "sim-speed",
+    category: "simulation",
+    label: "Speed 16x (Sim Speed Mod)",
+    presets: { trafficityPlus: "5", reimagined: "" },
+    run: (_gs, modApi) => modApi.setSimSpeed(16, { unpause: true }),
+  });
+} else {
+  window.addEventListener("keydown", (event) => {
+    if (event.repeat || event.ctrlKey || event.altKey || event.metaKey) return;
+    if (isEditableTarget(event.target)) return;
 
-  event.preventDefault();
-  api.setSimSpeed(speed, { unpause: true });
-});
+    const speed = HOTKEY_SPEEDS[event.key];
+    if (!speed) return;
+
+    const gs = api.getGameState ? api.getGameState() : null;
+    if (!gs || gs.isModalDialogOpen) return;
+
+    event.preventDefault();
+    api.setSimSpeed(speed, { unpause: true });
+  });
+}
 
 // Live effective speed sampler (game seconds elapsed per real second)
 let lastRealMs = performance.now();

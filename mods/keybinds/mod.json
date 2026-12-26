@@ -1,0 +1,9 @@
+{
+  "id": "keybinds",
+  "name": "Extended Keybinds & Presets",
+  "version": "0.1.0",
+  "description": "Adds shortcuts for all roads, tools, and options with Trafficity+, Reimagined, and Custom presets.",
+  "enabled": true,
+  "patches": "patches.mjs",
+  "client": "client.js"
+}

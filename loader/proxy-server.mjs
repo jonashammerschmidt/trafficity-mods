@@ -115,7 +115,11 @@ export async function startModProxy(options = {}) {
       setIsolationHeaders(res);
 
       // 1. Mod loader & custom mod APIs
-      if (url.pathname === "/api/mods" || url.pathname.startsWith("/api/mods/")) {
+      if (
+        url.pathname === "/api/mods" ||
+        url.pathname.startsWith("/api/mods/") ||
+        url.pathname.startsWith("/api/mod-settings/")
+      ) {
         const handled = await modManager.handleApi(req, res, url);
         if (handled) return;
       }
